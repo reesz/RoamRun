@@ -140,9 +140,11 @@ these:
 
 ### 5. Run from Xcode
 
-With **On this Wi‑Fi**, you can pick the device in Xcode and press Run right away. To try it from
-another network, unplug the USB cable and move the device to another Wi-Fi with internet access,
-such as another phone's hotspot. Wait for **Ready for Xcode**, then pick the device and press Run.
+With **On this Wi‑Fi**, you can pick the device in Xcode and press Run right away.
+To leave for cellular on a Tailscale iPhone, unplug **USB only**, keep Wi-Fi on and follow
+[Cellular handoff](docs/cellular-handoff.md#before-leaving-wi-fi). Wait for **Ready to switch**.
+If the phone disappeared after turning Wi-Fi off, [recover on this same network](docs/cellular-handoff.md#if-the-phone-disappears).
+On a different Wi-Fi, RoamRun can bridge automatically. Wait for **Ready for Xcode** there.
 
 While debugging, keep the device unlocked with its screen on: when it sleeps, Tailscale on it pauses
 too. Keep the Mac awake as well: if it sleeps for a few minutes, Xcode's session ends.

@@ -58,7 +58,7 @@ struct SettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     Toggle("Keep debugging on cellular", isOn: $keepOnCellular)
                     Text(
-                        "When a device that is Ready for Xcode leaves Wi‑Fi, keep the session Xcode already has instead of closing it (not from On this Wi‑Fi: that session doesn't go through RoamRun). Every Run then uses the device's cellular data. A new session still needs Wi‑Fi."
+                        "Keep a bridged Xcode session over mobile data. If a Tailscale iPhone shows On this Wi‑Fi, turn on Cellular handoff on its device page. Wait for Ready to switch before turning off Wi‑Fi on the phone. Starting a new session requires Wi‑Fi."
                     )
                     .font(.caption)
                     .foregroundStyle(.secondary)

@@ -131,7 +131,7 @@ extension CLI {
             print("\(profile.displayName) is bridged in the background (pid \(pid)).")
         case .local:
             print(
-                "\(profile.displayName) is on this Wi‑Fi, so Xcode reaches it directly. The bridge waits in the background (pid \(pid)) and takes over when it leaves."
+                "\(profile.displayName) is on this Wi‑Fi, so Xcode reaches it directly. The bridge waits in the background (pid \(pid)). For iPhone handoff over Tailscale, use Cellular handoff in the app and wait for Ready to switch before turning off Wi‑Fi."
             )
         default:
             print(

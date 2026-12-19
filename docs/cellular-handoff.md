@@ -2,6 +2,8 @@
 
 This fork adds **Cellular handoff** to an iPhone's detail page in RoamRun. Open the device from the menu bar. This experiment handles one phone at a time. It does not change the router, publish builds or install apps on the phone.
 
+**You can start on the Mac’s Wi-Fi.** Keep Wi-Fi on when you unplug USB. The global cellular setting allows an existing bridge to continue over mobile data. The per-phone switch prepares that bridge before you leave.
+
 ## Install this fork
 
 Use the `feature/cellular-handoff` branch on a local APFS volume. You need an Apple silicon Mac, full Xcode 26 or newer with device support, [rustup](https://rustup.rs/), and the [Tailscale app](https://tailscale.com/download) on both devices. The Makefile selects the pinned Rust toolchain. From the root of your checkout, run these steps for a fresh install.
@@ -30,12 +32,23 @@ Put `$HOME/.local/bin` first on your PATH. Preserve an existing CLI link if it b
 1. Pair the phone with Xcode, connect both devices to Tailscale, disconnect USB and keep the phone unlocked. Allow local network access in macOS if requested.
 2. In RoamRun, enable **Settings → Network → Keep debugging on cellular**. Start the bridge and wait for **On this Wi‑Fi**.
 3. Switch on **Cellular handoff** on the phone's detail page. Approve the macOS administrator prompt. Local pairing and Bonjour announcements from this phone are temporarily filtered on this Mac. Other local discovery features for the phone may be affected.
-4. Keep Wi-Fi on until the panel says **Ready to switch**. That requires an established data connection and a successful Xcode device query. Disable Wi-Fi on the phone. Leave cellular data and Tailscale on. Detection may take a minute.
+4. Keep Wi-Fi on until the **Cellular handoff** panel says **Ready to switch**. That requires an established data connection and a successful Xcode device query. **On this Wi-Fi**, a green Tailscale indicator and `ready=true` alone cannot confirm handoff. Disable Wi-Fi on the phone only. Leave cellular data and Tailscale on. Detection may take a minute.
 5. On **Cellular active**, the temporary filter has been removed. The helper checks Xcode about every seven seconds for up to an hour. This uses mobile data and battery. If the tunnel closes or the phone sleeps, rejoin Wi-Fi to establish a new session.
 
 Turn the same switch off to stop early, or use **Stop Handoff** in the menu bar. Rejoin Wi-Fi to resume local discovery. Stopping checks may cause an idle cellular session to close.
 
 The app checks the selected profile, the current Tailscale endpoint, the neighbor table and a live local pairing socket. When Tailscale keeps a public route after a handoff, the app may offer **Check recent route and retry**. Use that option only on the same trusted Wi-Fi. It also checks recent route records and rejects ambiguous matches.
+
+## If the phone disappears
+
+1. Rejoin the Mac’s Wi-Fi, keep the phone unlocked and check Tailscale on both devices. A lost session needs Wi-Fi again. A second network is unnecessary. Stop an interrupted handoff and allow the filter to clear.
+2. Verify the running app is the Handoff build. Check the phone’s saved Tailscale mapping, Xcode pairing and macOS Local Network permission. Run `roamrun status iPhone --json` and `roamrun doctor iPhone` with the saved name. If the switch is missing, verify that the profile is an iPhone using the Tailscale provider. Follow any disabled-switch explanation.
+3. Use **Start Bridge** and return to **On this Wi-Fi**. Retry the steps above. If handoff fails, keep Wi-Fi on and investigate the panel’s specific error.
+4. For a live test, verify **Cellular active**, **Local filter → Released**, **Tunnel → Live** and repeated fresh **Xcode** checks for at least two minutes after release. Confirm `state=ready`, `network=cellular` and `ready=true` in the status output. End with **Stop Handoff**, rejoin Wi-Fi and verify local Xcode access.
+
+## Refresh an existing agent skill
+
+Rebuild and replace the fork app after updating the checkout. Check the bundled instructions with `roamrun init --print`. If an older RoamRun-managed skill is installed, review local changes, then refresh it with `roamrun init --client codex` or `roamrun init --client claude`. Update symlinked skills at their source. Start a fresh agent session. The separate `deploy-ios` skill links to its own checkout.
 
 ## Implementation and verification
 

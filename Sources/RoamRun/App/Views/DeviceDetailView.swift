@@ -261,7 +261,7 @@ private struct StatusCard: View {
         }
         switch status {
         case .off:
-            return "Start the bridge when the device is away from this Mac's Wi‑Fi. While it's on the same network, Xcode reaches it directly."
+            return "Start the bridge to prepare for leaving this network. While the device is on this Mac’s Wi‑Fi, Xcode can reach it directly."
         case .starting:
             if let external, !external.detail.isEmpty {
                 return external.detail.contains(LocalNetwork.advice) ? external.detail : external.detail + "…"
@@ -271,13 +271,13 @@ private struct StatusCard: View {
             }
             return "Setting things up…"
         case .waiting:
-            return "Unlock the device and keep its screen on (it can't be reached while asleep). \(vpn) must be connected and the device on a Wi‑Fi network — tethering is fine, cellular alone is not."
+            return "Unlock the device and keep its screen on. Connect \(vpn) and join Wi‑Fi to start a new session. This Mac’s Wi‑Fi works too."
         case .preparing:
             return "Paired over \(vpn). Preparing the debug tunnel — this takes a few seconds."
         case .ready:
             return "In Xcode, pick “\(profile.displayName)” as the run destination and press Run."
         case .local:
-            return "\(profile.displayName) is on this Mac's network, so Xcode reaches it directly — no bridge needed. RoamRun resumes the bridge by itself when it leaves."
+            return "Xcode reaches \(profile.displayName) directly on this network. For a Tailscale iPhone, keep Wi‑Fi on until Cellular handoff says Ready to switch."
         case .error:
             if let external {
                 return external.detail.isEmpty ? "The other RoamRun process reported an error — see its log." : external

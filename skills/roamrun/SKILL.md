@@ -1,6 +1,6 @@
 ---
 name: roamrun
-description: Reach a physical iPhone, iPad, Apple Vision Pro or Apple TV that is on another network than this Mac (the user is away, the Mac is at home) over Tailscale with RoamRun, so Xcode, xcodebuild, devicectl and lldb can use it as if it were local. Use when the device isn't visible to Xcode/devicectl because it's elsewhere, when the user mentions RoamRun, or to take a screenshot of such a device's screen. Also to install a build on a device without the bridge — over cellular or Wi-Fi, and on devices never paired with this Mac — when installing is all that is needed.
+description: Use when working with RoamRun, Tailscale, Xcode or devicectl on a physical iPhone, iPad, Apple Vision Pro or Apple TV, including same-Wi-Fi cellular handoff, a phone disappearing after Wi-Fi is turned off, remote debugging, screenshots and OTA installation.
 ---
 
 # RoamRun
@@ -13,18 +13,47 @@ launch and debug it however you normally would — your usual steps or another
 skill for `xcodebuild` / `devicectl` / `lldb` — with the UDID from `roamrun`.
 `roamrun run` is there for when you have nothing else.
 
+## Cellular handoff on a Tailscale iPhone
+
+**Start on the Mac’s own Wi-Fi.** This fork can prepare a tunnel there. No second
+network or hotspot is required. Keep Wi-Fi on when unplugging USB. Tailscale
+being online and `ready=true` alone cannot confirm a bridged connection.
+
+| What you see | Next step |
+| --- | --- |
+| The phone disappeared after Wi-Fi went off | Rejoin the same Wi-Fi and keep the phone unlocked. Check Tailscale on both devices, Xcode pairing, the saved peer and Local Network access. Stop any interrupted handoff and check the filter cleared. |
+| **On this Wi-Fi** (`state=local`) | Xcode connects directly. For cellular, use the per-phone switch below. |
+| **Ready to switch** in the handoff panel | Tell the user to turn off Wi-Fi on the iPhone only. Leave Tailscale and mobile data on. |
+| **Cellular active** | Verify **Local filter → Released**, **Tunnel → Live** and fresh Xcode checks. |
+| Already bridged on a different Wi-Fi | With **Keep debugging on cellular** enabled, the ordinary **Ready for Xcode** path also works. |
+
+For a requested live test, verify the running Handoff app and its bundled
+`Contents/Resources/deploy-ios-bridge`. Explain the temporary Mac pairing and
+Bonjour filter (up to ten minutes), admin prompt and mobile data use. Get the
+user’s approval before starting. Handle one iPhone at a time with USB unplugged
+and no pending deployment jobs. Enable **Settings → Network → Keep debugging
+on cellular**, choose **Start Bridge**, then at **On this Wi-Fi** turn on
+**Cellular handoff** on the phone’s page. Wait for **Ready to switch**.
+If missing or blocked, check the Tailscale iPhone profile, saved UDID and panel
+error. Keep Wi-Fi on while troubleshooting.
+
+After filter release, monitor for at least two minutes. Check
+`roamrun status iPhone --json` using the saved name. Verify
+`state=ready`, `network=cellular`, `ready=true` and repeated Xcode responses.
+Keepalive can use mobile data for up to an hour. End the test with **Stop
+Handoff**, rejoin Wi-Fi and verify direct Xcode access. Leave the normal bridge running.
+
 ## 1. Check it's installed
 
 ```sh
 roamrun --help
 ```
 
-If missing, the user installs RoamRun (`brew install --cask mh-mobile/tap/roamrun`
-links the command too; or https://github.com/mh-mobile/RoamRun) and installs the command from the app's
-first screen or Open RoamRun › ⚙ Settings › Command line tool › Install (or `make install-cli`
-from the repo). If `roamrun status` or `doctor` says this skill is from another
-RoamRun version, tell the user `roamrun init` updates it; some options here may
-not match the installed CLI until then (`roamrun --help` is authoritative).
+For cellular handoff, verify the fork’s app and CLI first. Follow
+`docs/cellular-handoff.md` on the `feature/cellular-handoff` branch to install or
+update it. The upstream cask lacks this switch. If the CLI reports a stale skill,
+review any local edits and refresh the managed copy from the fork with
+`roamrun init`. Open a fresh agent session.
 
 ## 2. Things only the user can do — ask, don't retry
 
@@ -34,14 +63,10 @@ not match the installed CLI until then (`roamrun --help` is authoritative).
   + iOS 27, Device Hub › + › Pair Nearby Device on the same Wi-Fi), turn on
   Developer Mode, then add it in the RoamRun app while
   it is on the Mac's Wi-Fi.
-- Keep the iPhone on some Wi-Fi with internet access. Joining another
-  device's hotspot is fine — a second iPhone's Personal Hotspot, a pocket
-  router, café Wi-Fi. Cellular alone is not, and neither is the iPhone sharing
-  its *own* Personal Hotspot (then it isn't on Wi-Fi itself).
-- If the user really has no Wi-Fi to join, there is no bridge and none of the
-  commands below work. `roamrun ota [<name>] <App.ipa> [--replace]` is the one
-  that still does: it publishes the build so the user can install it from the
-  device itself. It needs neither Wi-Fi nor pairing with this Mac, so it is also
+- Start a new session on Wi-Fi with internet access. The Mac’s Wi-Fi works.
+  A live bridged session can continue over cellular as described above.
+- If the user has neither Wi-Fi nor an active bridge, `roamrun ota [<name>] <App.ipa> [--replace]` can publish a build
+  for manual installation on the device with the user’s permission. It needs neither Wi-Fi nor pairing with this Mac, so it is also
   the way onto a device that has neither — but when the bridge is available the
   bridge is better, and this is not a substitute for it. An Ad Hoc build still
   needs Developer Mode on to *launch* (iOS 16+): the switch appears under
@@ -210,11 +235,9 @@ reports it unavailable or can't be asked, it stays `state` local with `ready`
 false and a `detail`; before the UDID is known CoreDevice isn't asked, and `ready`
 follows the bridge alone). `ready` says nothing about the lock: a reachable device
 can be `ready` true and `locked` true, so check `locked` separately, as above.
-So when the user wants to know that it works *over
-Tailscale* (e.g. trying it at home before going out), "Ready for Xcode"
-(`state` ready) is that; "On this Wi‑Fi" (`state` local) means it didn't use
-Tailscale — have them move the iPhone to another network first. After a long
-build, check `roamrun status iPhone` again before installing.
+For a Tailscale test at home, follow **Cellular handoff** above. The
+`local` state confirms direct discovery only. After a long build, check
+`roamrun status iPhone` again before installing.
 
 Leave the bridge running when you're done. Run `roamrun down iPhone` only if
 the user asks: it also stops a bridge the menu bar app runs and takes the
@@ -523,4 +546,4 @@ already-running app, and never exits on its own — run it in the background:
   — one line per change, e.g. `iPhone: ready/wifi -> ready/cellular (control gone 62s, …)`.
 
 Exit codes: `0` ok/ready, `1` not ready or a check failed, `2` usage error.
-In `status --json`, `ready` says whether Xcode can use the device now: it also asks CoreDevice, once the device's UDID is known (before the first connection there is none, and the bridge's word stands). `devices --json` doesn't ask CoreDevice: its `ready` only says the bridge is Ready or the device is on this Wi‑Fi, so check `status <name> --json` before building. In both, `state` (off, starting, waiting, preparing, ready, error, local) says how RoamRun is handling it; `status` is display text. `network` is `wifi` or `cellular` while ready over the bridge. `cellular` means a session set up while Ready for Xcode on another Wi‑Fi is still running on cellular (a device that goes from "On this Wi‑Fi" straight to cellular loses its session). Every build you install then uses the user's cellular data, and a new session needs Wi‑Fi again. While waiting, `cellular` means RoamRun closed the session because the device is on cellular and the user left **Keep debugging on cellular** off. Ask the user to join Wi‑Fi; turning the setting on only helps the next time the device leaves Wi‑Fi. Don't retry.
+In `status --json`, `ready` says whether Xcode can use the device now: it also asks CoreDevice, once the device's UDID is known (before the first connection there is none, and the bridge's word stands). `devices --json` doesn't ask CoreDevice: its `ready` only says the bridge is Ready or the device is on this Wi‑Fi, so check `status <name> --json` before building. In both, `state` (off, starting, waiting, preparing, ready, error, local) says how RoamRun is handling it; `status` is display text. `network` is `wifi` or `cellular` while ready over the bridge. `cellular` means the session started on Wi-Fi and is still running over mobile data. This includes same-Wi-Fi **Cellular handoff**. Every build you install then uses the user's cellular data, and a new session needs Wi‑Fi again. While waiting, `cellular` means RoamRun closed the session because the device is on cellular and the user left **Keep debugging on cellular** off. Ask the user to join Wi‑Fi; turning the setting on only helps the next time the device leaves Wi‑Fi. Don't retry.
