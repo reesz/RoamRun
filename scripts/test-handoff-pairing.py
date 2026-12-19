@@ -42,7 +42,7 @@ class LaunchTests(unittest.TestCase):
                     self.assertEqual(os.environ.get("TERM"), term)
 
 
-class PairingTests(unittest.TestCase):
+class PairingFixture(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -80,7 +80,7 @@ class PairingTests(unittest.TestCase):
             "/usr/sbin/ndp": "\n".join(self.ndp),
             "/usr/sbin/netstat": "\n".join(self.sockets),
             "/usr/bin/log": "\n".join(json.dumps({"eventMessage": msg}) for msg in self.logs),
-            "/sbin/route": "  interface: " + self.route,
+            "/sbin/route": "  interface: " + self.route + "\n  flags: <UP,HOST,DONE>",
         }[command]
 
     def resolve(self, host, port, *args, **kwargs):
@@ -90,6 +90,8 @@ class PairingTests(unittest.TestCase):
     def preflight(self, recent=False):
         return helper["discover"](self.profile, recent)
 
+
+class PairingTests(PairingFixture):
     def test_ui_check_finishes_without_applying_rules_or_requesting_admin(self):
         argv = ["helper", "check", self.profile["displayName"], "--bonjour", "--ui-events", "--profile-id", "one"]
         def syntax_only(args, **kwargs):
@@ -263,6 +265,108 @@ class PairingTests(unittest.TestCase):
         self.logs.append(f"[other] now using {LAN}:44321")
         with self.assertRaises(SystemExit):
             self.preflight(recent=True)
+
+
+class RestrictedAppTests(PairingFixture):
+    def setUp(self):
+        super().setUp()
+        self.arp = []
+        self.ndp = ["fe80::a%en0 02:00:00:00:00:0a en0 10s", "fe80::b%en0 02:00:00:00:00:0b en0 10s"]
+        self.profile.update(udid="ABCD-1234", serviceType="_remotepairing._tcp")
+        self.details = dict(hardwareProperties={"udid": self.profile["udid"]},
+                            connectionProperties=dict(transportType="localNetwork", pairingState="paired",
+                                                      tunnelState="connected"))
+        self.scope = 7
+        self.zone = "abc-123._remotepairing._tcp SRV 0 0 49152 phone.local. ; comment"
+        self.logs = ["Resolved bonjour advert ABC-123 to identity associated with udid ABCD-1234"]
+        for item in [patch.object(socket, "if_nametoindex", return_value=7),
+                     patch.dict(g, device_details=lambda p: self.details, pairing_zone=lambda: self.zone)]:
+            item.start()
+            self.addCleanup(item.stop)
+
+    def resolve(self, host, port, *args, **kwargs):
+        return super().resolve(host, port) + [
+            (socket.AF_INET6, socket.SOCK_STREAM, 6, "", (V6, port, 0, self.scope)),
+            (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("fd00::7", port, 0, 0)),
+        ]
+
+    def test_scoped_bonjour_with_zero_ipv4_neighbors_and_two_phones(self):
+        for target in [LAN, V6]:
+            self.sockets = [connection(target), connection(OTHER)]
+            err = io.StringIO()
+            with patch.dict(g, GUI=True), contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                iface, hosts, port = self.preflight()
+            self.assertEqual((iface, port), ("en0", 49152))
+            self.assertEqual(set(hosts), {LAN, V6, "fd00::7"})
+            self.assertNotIn(OTHER, helper["rules_for"](iface, hosts, port, True))
+            self.assertIn("Verified the selected phone through Bonjour and Xcode", err.getvalue())
+            for value in [LAN, V6, self.profile["udid"], self.profile["bonjourHost"]]:
+                self.assertNotIn(value, err.getvalue())
+
+    def test_hidden_sockets_require_live_service_and_system_pairing_match(self):
+        self.sockets = []
+        self.assertIn(LAN, self.preflight()[1])
+        zone = self.zone
+        for self.zone in ["", zone.replace("49152", "49153"), zone.replace("phone.", "other."),
+                          zone.replace("abc-123", "abc-124")]:
+            with self.assertRaises(SystemExit):
+                self.preflight()
+        self.zone = zone
+        good = self.logs[0]
+        for self.logs in [[], [good.replace("1234", "9999")], [good, good.replace("1234", "9999")]]:
+            with self.assertRaises(SystemExit):
+                self.preflight()
+
+    def test_one_refresh_for_a_rotating_advert_but_never_retry_a_conflict(self):
+        self.sockets = []
+        stale = self.zone.replace("abc-123", "abc-999")
+        for first in [stale, ""]:
+            with patch.dict(g, pairing_zone=iter([first, self.zone]).__next__):
+                self.assertIn(LAN, self.preflight()[1])
+        self.logs.append(self.logs[0].replace("1234", "9999"))
+        with patch.dict(g, pairing_zone=iter([self.zone]).__next__), self.assertRaisesRegex(SystemExit, "another"):
+            self.preflight()
+
+    def test_no_fallback_for_conflicting_or_unrelated_evidence(self):
+        for field, value in [("arp", ["? (10.23.0.8) at 2:0:0:0:0:8 on en0"]),
+                             ("arp", [f"? ({LAN}) at 2:0:0:0:0:7 on en0", f"? ({LAN}) at 2:0:0:0:0:8 on en1"]),
+                             ("ndp", [f"{V6}%en0 02:00:00:00:00:07 en0 10s", "fd00::7 02:00:00:00:00:08 en0 10s"]),
+                             ("sockets", [connection(OTHER)]), ("scope", 9),
+                             ("bonjour", [LAN, OTHER]), ("bonjour", [OTHER])]:
+            with self.subTest(field=field), patch.object(self, field, value), self.assertRaises(SystemExit):
+                self.preflight()
+        for value in ["", "8.8.8.8:1234", "127.0.0.1:1234", OTHER + ":1234"]:
+            with patch.dict(self.peer, CurAddr=value), self.assertRaises(SystemExit):
+                self.preflight(recent=True)
+        with patch.dict(self.other, CurAddr=self.peer["CurAddr"]), self.assertRaises(SystemExit):
+            self.preflight()
+
+    def test_requires_fresh_paired_network_session_and_stable_direct_route(self):
+        for key, value in [("transportType", "wired"), ("tunnelState", "disconnected"), ("pairingState", "unpaired")]:
+            with patch.dict(self.details["connectionProperties"], {key: value}), self.assertRaises(SystemExit):
+                self.preflight()
+        with patch.dict(self.details["hardwareProperties"], udid="other"), self.assertRaises(SystemExit):
+            self.preflight()
+        def change_path(p):
+            self.peer["CurAddr"] = ""
+            return self.details
+        with patch.dict(g, device_details=change_path), self.assertRaises(SystemExit):
+            self.preflight()
+        self.peer["CurAddr"] = LAN + ":44321"
+        with patch.object(self, "route", "en0\n  flags: <UP,GATEWAY>"), self.assertRaises(SystemExit):
+            self.preflight()
+
+    def test_bridge_reports_only_recent_live_data_for_this_phone(self):
+        now = g["time"].time() - 978307200
+        status = dict(state="ready", network="cellular", udid=self.profile["udid"], updated=now,
+                      dataTunnelActive=True, pid=g["OWNER"])
+        self.sockets = []
+        with patch.dict(g, GUI=True, read_bridge=lambda p: status):
+            self.assertEqual(g["sample"](self.profile)[-1], 1)
+            for change in [dict(updated=now-60), dict(dataTunnelActive=False), dict(state="local"),
+                           dict(udid="another"), dict(pid=-1)]:
+                with patch.dict(status, change):
+                    self.assertEqual(g["sample"](self.profile)[-1], 0)
 
 
 if __name__ == "__main__":

@@ -94,8 +94,10 @@ final class CellularHandoff: ObservableObject {
                 let message = line.dropFirst(prefix.count)
                 guard message.utf8.count <= 200 else { continue }
                 let path = #/Path sample \d+: endpoint (?:missing|unrecognized|(?:private|public) IPv[46]), neighbors \d+ IPv4 \/ \d+ IPv6, (?:no match|matched)/#
-                let error = #/(?:Tailscale|arp|ndp|route|netstat|log|Helper) failed \([A-Za-z]+\)/#
+                let error = #/(?:Tailscale|arp|ndp|route|netstat|log|xcrun|Helper) failed \([A-Za-z]+\)/#
                 guard message.wholeMatch(of: path) != nil || message.wholeMatch(of: error) != nil ||
+                    message == "IPv4 neighbor table empty. Checking the selected phone through Bonjour" ||
+                    message == "Verified the selected phone through Bonjour and Xcode" ||
                     message == "Checking recent Tailscale routes after direct path timeout" else { continue }
                 await log.log("Cellular handoff · \(message)", device: device)
             }

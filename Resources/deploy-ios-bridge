@@ -59,6 +59,11 @@ def output(*args, deadline=None):
 def mac(v):
     return ':'.join('%02x' % int(k, 16) for k in v.split(':'))
 
+class Neighbors(dict):
+    # An empty *view* can use targeted discovery. Conflicting ARP rows cannot.
+    saw_ipv4 = False
+    ambiguous = frozenset()
+
 def neighbors(deadline=None):
     records = {}
     ambiguous = set()
@@ -75,7 +80,10 @@ def neighbors(deadline=None):
         f = line.split()
         if len(f) > 3 and ':' in f[0] and ':' in f[1] and re.fullmatch('en[0-9]+', f[2]):
             remember(f[0].split('%')[0], f[1], f[2])
-    return {h: entry for h, entry in records.items() if h not in ambiguous}
+    table = Neighbors((h, entry) for h, entry in records.items() if h not in ambiguous)
+    table.saw_ipv4 = any(':' not in h for h in records)
+    table.ambiguous = frozenset(ambiguous)
+    return table
 
 def load_profile(name):
     profiles = json.loads((BASE / 'profiles.json').read_text())
@@ -142,14 +150,19 @@ def pairing_hosts(port):
     return {h for h, n, line in sockets() if n == str(port)
             and re.search(r'(?:^|\s)remotepairingd(?::\d+)?(?:\s|$)', line)}
 
+def private_lan_v4(addr):
+    try:
+        ip = ipaddress.IPv4Address(addr)
+    except ValueError:
+        return False
+    return any(ip in ipaddress.ip_network(net) for net in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'))
+
 def verify_ipv4(p, peer, addr, hosts, identity, port):
     """Bind the selected phone's Bonjour identity, Xcode session and LAN route to one IPv4."""
     ipv4 = {h for h in hosts if ipaddress.ip_address(h).version == 4}
     require(len(ipv4) == 1, 'Expected one IPv4 address for this LAN neighbor. No change.')
     host = next(iter(ipv4))
-    require(any(ipaddress.ip_address(host) in ipaddress.ip_network(net)
-                for net in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')),
-            'Pairing needs a private LAN IPv4 address. No change.')
+    require(private_lan_v4(host), 'Pairing needs a private LAN IPv4 address. No change.')
     hardware, interface = identity
     require(re.fullmatch(r'(?:[0-9a-f]{2}:){5}[0-9a-f]{2}', hardware)
             and int(hardware[:2], 16) & 1 == 0 and hardware != '00:00:00:00:00:00',
@@ -174,6 +187,129 @@ def verify_ipv4(p, peer, addr, hosts, identity, port):
             and host in pairing_hosts(port), 'Local pairing endpoint changed. Retry on Wi-Fi.')
     print('Verified IPv4 pairing with Bonjour, Xcode and the selected Tailscale peer.', flush=True)
 
+def direct_interface(addr):
+    args = ['-inet6'] if ':' in addr else []
+    route = output('/sbin/route', '-n', 'get', *args, addr)
+    interfaces = re.findall(r'^\s*interface:\s*(\S+)', route, re.M)
+    flags = re.findall(r'^\s*flags:\s*<([^>]+)>', route, re.M)
+    require(len(interfaces) == len(flags) == 1 and re.fullmatch('en[0-9]+', interfaces[0])
+            and 'UP' in flags[0].split(',') and not {'GATEWAY','REJECT','BLACKHOLE'} & set(flags[0].split(',')),
+            'Expected one directly attached LAN interface. No change.')
+    return interfaces[0]
+
+def local_addresses(name, addr, port):
+    interface = direct_interface(addr)
+    index = socket.if_nametoindex(interface)
+    try:
+        answers = socket.getaddrinfo(name, port, socket.AF_UNSPEC, socket.SOCK_STREAM)
+    except socket.gaierror:
+        raise SystemExit('Cannot resolve this phone through Bonjour. Check Local Network access and Wi-Fi.')
+    require({sa[0] for family, _, _, _, sa in answers if family == socket.AF_INET} == {addr},
+            'Bonjour disagrees with the direct Tailscale endpoint. Check the selected phone mapping.')
+    hosts = {addr}
+    links = set()
+    for family, _, _, _, sa in answers:
+        if family != socket.AF_INET6:
+            continue
+        ip = ipaddress.IPv6Address(sa[0].split('%')[0])
+        if not ip.is_link_local and ip not in ipaddress.ip_network('fc00::/7'):
+            continue
+        require(sa[3] == index or (not ip.is_link_local and sa[3] == 0),
+                'Bonjour returned a different network interface. No change.')
+        if ip.is_link_local:
+            links.add(str(ip))
+        target = str(ip) + ('%' + interface if ip.is_link_local else '')
+        require(direct_interface(target) == interface, 'Bonjour route changed interfaces. No change.')
+        hosts.add(str(ip))
+    require(len(links) <= 1 and len(hosts) <= 12, 'Ambiguous Bonjour addresses. No change.')
+    return interface, hosts, links | {addr}
+
+def device_details(p):
+    raw = output('/usr/bin/xcrun','devicectl','--quiet','--timeout','6','device','info','details',
+                 '--device',p['udid'],'--json-output','-')
+    return json.loads(raw)['result']
+
+def pairing_zone():
+    # dns-sd streams updates indefinitely. Keep only the initial local snapshot.
+    try:
+        result = sp.run(['/usr/bin/dns-sd','-Z','_remotepairing._tcp','local.'],
+                        stdout=sp.PIPE, stderr=sp.DEVNULL, timeout=2, check=True)
+        raw = result.stdout
+    except sp.TimeoutExpired as exc:
+        raw = exc.stdout or b''
+    return raw.decode(errors='replace')
+
+def advert_matches(p, name, port):
+    # The iPhone rotates its instance ID. Match a current SRV record to the
+    # identity resolved by the system pairing daemon, as in TunnelPortWatcher.
+    pattern = r'([a-f0-9-]+)\._remotepairing\._tcp\s+SRV\s+0\s+0\s+(\d+)\s+(\S+)'
+    services = {}
+    for line in pairing_zone().splitlines():
+        match = re.fullmatch(pattern + r'(?:\s*;.*)?', line.strip(), re.I)
+        if match:
+            services.setdefault(match[1].lower(), set()).add((match[3].lower(), int(match[2])))
+    instances = {k for k, values in services.items() if (name,port) in values}
+    if not instances:
+        return False
+    require(all(len(services[i]) == 1 for i in instances), 'Conflicting Bonjour pairing records. No change.')
+    predicate = ('process == "remotepairingd" AND (processImagePath BEGINSWITH "/System/" OR '
+                 'processImagePath BEGINSWITH "/Library/Apple/") AND eventMessage CONTAINS[c] "Resolved bonjour advert"')
+    rows = output('/usr/bin/log','show','--last','30m','--style','ndjson','--predicate',predicate)
+    owners = set()
+    for line in rows.splitlines():
+        try:
+            msg = json.loads(line).get('eventMessage','')
+        except ValueError:
+            continue
+        match = re.fullmatch(r'Resolved bonjour advert ([a-f0-9-]+) to identity associated with udid ([a-f0-9-]+)', msg, re.I)
+        if match and match[1].lower() in instances:
+            owners.add(match[2].lower())
+    require(not (owners - {p['udid'].lower()}), 'Apple matched the Bonjour service to another device. No change.')
+    return bool(owners)
+
+def check_visible_neighbors(cache, interface, hosts):
+    seen = {cache[h] for h in hosts if h in cache}
+    require(not (hosts & cache.ambiguous) and len(seen) <= 1 and all(i == interface for _, i in seen),
+            'Conflicting LAN addresses for the selected phone. No change.')
+
+def verify_direct_phone(p, peer, addr, port, cache):
+    diagnostic('IPv4 neighbor table empty. Checking the selected phone through Bonjour')
+    event('checking', message='Verifying this phone through Bonjour, Tailscale and Xcode. Keep Wi-Fi on.')
+    name = p.get('bonjourHost', '').lower().rstrip('.') + '.'
+    require(re.fullmatch(r'[^.\s]+\.local\.', name), 'Saved Bonjour hostname missing. Check the phone mapping.')
+    interface, hosts, targets = local_addresses(name, addr, port)
+    check_visible_neighbors(cache, interface, hosts)
+    visible = pairing_hosts(port)
+    if visible:
+        require(visible & targets, 'Pairing sockets belong to another device. No change.')
+    elif not advert_matches(p, name, port):
+        # iOS rotates the service while the pairing daemon is resolving it.
+        # Refresh both sources once on absence. A conflict always stops above.
+        require(not cancelled(), 'Handoff cancelled.')
+        event('checking', message='Waiting for Apple to identify the current Bonjour service. Keep Wi-Fi on.')
+        require(advert_matches(p, name, port),
+                'No visible pairing socket or unique Apple pairing record for this phone. No change.')
+    require(not cancelled(), 'Handoff cancelled.')
+    details = device_details(p)
+    connection = details.get('connectionProperties', {})
+    require(details.get('hardwareProperties', {}).get('udid','').lower() == p['udid'].lower()
+            and connection.get('transportType') == 'localNetwork' and connection.get('pairingState') == 'paired'
+            and connection.get('tunnelState') == 'connected',
+            'Xcode needs a connected, paired Wi-Fi session for this phone. Unplug USB and unlock it.')
+    require(local_addresses(name, addr, port) == (interface, hosts, targets),
+            'Bonjour addresses changed. Retry on Wi-Fi.')
+    refreshed = neighbors()
+    require(not refreshed.saw_ipv4, 'LAN neighbor table changed. Retry on Wi-Fi.')
+    check_visible_neighbors(refreshed, interface, hosts)
+    current_peer = saved_peer(p, exclusive=hosts)
+    require(peer.get('PublicKey') and current_peer.get('PublicKey') == peer['PublicKey']
+            and endpoint(current_peer) == addr, 'Tailscale path changed. Retry on Wi-Fi.')
+    current = pairing_hosts(port)
+    if visible or current:
+        require(current & (visible or targets) & targets, 'Local pairing endpoint changed. Retry on Wi-Fi.')
+    diagnostic('Verified the selected phone through Bonjour and Xcode')
+    return interface, hosts
+
 def route_summary(addr, cache):
     try:
         ip = ipaddress.ip_address(addr)
@@ -182,6 +318,10 @@ def route_summary(addr, cache):
         kind = 'unrecognized' if addr else 'missing'
     v4 = sum(':' not in item for item in cache)
     return f'endpoint {kind}, neighbors {v4} IPv4 / {len(cache)-v4} IPv6'
+
+def targeted_path(p, addr, cache):
+    return (not cache.saw_ipv4 and private_lan_v4(addr)
+            and p.get('serviceType', '').rstrip('.') == '_remotepairing._tcp')
 
 def wait_for_path(p, initial):
     deadline = time.monotonic() + PATH_WAIT
@@ -198,7 +338,7 @@ def wait_for_path(p, initial):
             result = 'matched' if matched else 'no match'
             diagnostic(f'Path sample {sample_number}: {summary}, {result}')
             last = summary
-        if matched:
+        if matched or (sample_number >= 4 and targeted_path(p, addr, cache)):
             return peer, addr, cache
         remaining = deadline - time.monotonic()
         if remaining <= 1 or sample_number > PATH_WAIT:
@@ -218,6 +358,16 @@ def discover(p,recent=False):
         pass
     peer, addr, cache = wait_for_path(p, initial)
     require(not cancelled(), 'Handoff cancelled.')
+    if targeted_path(p, addr, cache):
+        interface, hosts = verify_direct_phone(p, peer, addr, port, cache)
+    else:
+        interface, hosts = verify_neighbor(p, peer, addr, cache, port, recent)
+    require(not cancelled(), 'Handoff cancelled.')
+    require(read_bridge(p).get('state')=='local', 'Bridge changed during preflight. Wait for On this Wi-Fi and retry.')
+    require(not list((BASE.parent/'DeployIOS/queue').glob('*/job.json')), 'Pending deploy-ios jobs. Wait for them before changing the connection.')
+    return interface, sorted(hosts), port
+
+def verify_neighbor(p, peer, addr, cache, port, recent):
     using_recent = addr not in cache and recent
     if using_recent:
         diagnostic('Checking recent Tailscale routes after direct path timeout')
@@ -237,10 +387,7 @@ def discover(p,recent=False):
         verify_ipv4(p, peer, addr, hosts, identity, port)
     if using_recent:
         print('Using repeated recent Tailscale route records and one matching live local pairing socket.',flush=True)
-    require(not cancelled(), 'Handoff cancelled.')
-    require(read_bridge(p).get('state')=='local', 'Bridge changed during preflight. Wait for On this Wi-Fi and retry.')
-    require(not list((BASE.parent/'DeployIOS/queue').glob('*/job.json')), 'Pending deploy-ios jobs. Wait for them before changing the connection.')
-    return identity[1], sorted(hosts), port
+    return identity[1], hosts
 
 def rules_for(iface, hosts, port, bonjour=False):
     require(re.fullmatch('en[0-9]+',iface) and type(port) is int and 49152<=port<=65535,'Invalid filter target.')
@@ -258,7 +405,14 @@ def rules_for(iface, hosts, port, bonjour=False):
 
 def sample(p):
     b=read_bridge(p)
-    connections=sum(1 for h,n,line in sockets() if h==p['providerIP'] and 'roamrun' in line and n!=str(p['remotePairingPort']))
+    if GUI and 'dataTunnelActive' in b:
+        # Swift Date encodes seconds since 2001. Reject stale or unrelated status.
+        age = time.time() - 978307200 - b.get('updated',0)
+        connections = int(b['dataTunnelActive'] is True and b.get('state') == 'ready'
+                          and b.get('pid') == OWNER and (b.get('udid') or '').lower() == p['udid'].lower()
+                          and 0 <= age < 20)
+    else:
+        connections=sum(1 for h,n,line in sockets() if h==p['providerIP'] and 'roamrun' in line and n!=str(p['remotePairingPort']))
     return b.get('state','off'), b.get('status','off'), b.get('network') or 'none',len(b.get('tunnelPorts',[])),connections
 
 def describe(s):

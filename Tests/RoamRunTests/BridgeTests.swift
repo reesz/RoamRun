@@ -450,6 +450,7 @@ func whatFollowsReadyIsSaidAsOneChange(_ c: AfterReady) async {
     let relays = rig.bridge.tunnelRelayPorts.count
     rig.bridge.setLinkForTests(.wifi)
     #expect(rig.bridge.status == .ready && lines.last?.contains("waiting -> ready/wifi") == true)
+    #expect(rig.entry()?.dataTunnelActive == false) // Listening ports alone cannot authorize a handoff.
     lines = []
     switch c {
     case .cellular: rig.bridge.setLinkForTests(.cellular)

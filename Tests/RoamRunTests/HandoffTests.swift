@@ -50,6 +50,8 @@ import Testing
     /private/path: a traceback that must not appear
     @handoff-log Path sample 1: endpoint missing, neighbors 3 IPv4 / 4 IPv6, no match
     @handoff-log Path sample 2: endpoint private IPv4, neighbors 4 IPv4 / 4 IPv6, matched
+    @handoff-log Verified the selected phone through Bonjour and Xcode
+    @handoff-log Verified the selected phone through Bonjour and Xcode 192.0.2.1
     @handoff-log Path sample 3: endpoint 192.0.2.1, neighbors 4 IPv4 / 4 IPv6, matched
     @handoff-log Tailscale failed (TimeoutExpired)
     @handoff {"phase":"ready"}
@@ -57,8 +59,8 @@ import Testing
     try pipe.fileHandleForWriting.write(contentsOf: Data(output.utf8))
     try pipe.fileHandleForWriting.close()
     await CellularHandoff.readDiagnostics(pipe.fileHandleForReading, log: store, device: device)
-    #expect(store.lines.count == 3)
-    #expect(store.appended[device] == 3)
+    #expect(store.lines.count == 4)
+    #expect(store.appended[device] == 4)
     #expect(store.lines.allSatisfy {
         $0.device == device && !$0.text.contains("192.0.2.1") && !$0.text.contains("private/path")
     })

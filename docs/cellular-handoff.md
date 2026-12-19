@@ -37,7 +37,7 @@ Put `$HOME/.local/bin` first on your PATH. Preserve an existing CLI link if it b
 
 Turn the same switch off to stop early, or use **Stop Handoff** in the menu bar. Rejoin Wi-Fi to resume local discovery. Stopping checks may cause an idle cellular session to close.
 
-The app checks the selected profile, the current Tailscale endpoint, the neighbor table and a live local pairing socket. When Tailscale keeps a public route after a handoff, the app may offer **Check recent route and retry**. Use that option only on the same trusted Wi-Fi. It also checks recent route records and rejects ambiguous matches.
+The app checks the selected profile, the current Tailscale endpoint and local pairing. When Tailscale keeps a public route after a handoff, the app may offer **Check recent route and retry**. Use that option only on the same trusted Wi-Fi. It needs a visible LAN neighbor, repeated route records and a live pairing socket. It rejects ambiguous matches.
 
 ## Check an IPv4 or IPv6 pairing
 
@@ -58,6 +58,16 @@ A failed check leaves the filter off. If Bonjour disagrees, check the selected p
 
 These are preflight checks. Once the filter is active the direct socket can close. The handoff panel then checks the live Tailscale tunnel and Xcode. **A passing preflight alone does not mean you can switch off Wi-Fi.**
 
+## macOS 27 and an empty IPv4 neighbor table
+
+On macOS 27, a GUI app may see zero IPv4 neighbors even with Local Network access enabled. Terminal can still see them. Apple describes the separate [Network Topology Observation capability](https://developer.apple.com/forums/thread/822025?page=2). The local build can check one phone without that capability. Keep Local Network enabled.
+
+When the IPv4 table is empty, the app checks the **current** private IPv4 address of the selected Tailscale peer. The phone’s saved Bonjour hostname must resolve to exactly that IPv4 address. The helper checks the routes for the private addresses, the interface scope of any link-local address and any visible neighbor evidence. It rejects a shared endpoint, a different interface and changing addresses. A relay or historical route cannot authorize this path.
+
+The helper checks the live pairing socket. If macOS exposes none on the saved port, it matches a current Bonjour service and port to the system pairing daemon’s record for the saved device. The instance name can rotate, so it refreshes a missing match once. A conflicting identity stops the check immediately. In both cases Xcode must confirm a connected, paired local network session for the saved UDID. A visible socket for another phone alone fails the check.
+
+After activation the app reports whether its own data relay received traffic from this phone. A listening port alone is insufficient. The helper requires a fresh status from the app and successful Xcode checks. Only the live switch can request administrator approval. **Check connection** never runs the administrator script.
+
 ## If Terminal succeeds but the app fails
 
 Open the selected phone’s **Activity log** and click **Check connection**. It starts the bundled helper in the same app environment as the switch. It does not request administrator privileges, start keepalive or load filter rules. Use **Cancel check** to stop. A live handoff always checks again.
@@ -67,7 +77,10 @@ The helper sets `TERM=dumb` for the Tailscale subprocess if the parent has no te
 | Cellular handoff log entry | What to check |
 | --- | --- |
 | `endpoint missing` | Tailscale did not report a current direct endpoint at that sample. Leave Wi-Fi on while it retries. |
-| `endpoint private IPv4` and `no match` | Tailscale reported an address, but the app could not match it to an unambiguous neighbor. Check macOS **Privacy & Security → Local Network**, the active interface and the IPv4 neighbor count. |
+| `endpoint private IPv4` and `no match` | Wait for the final result. With zero IPv4 neighbors the app can still verify the selected phone through Bonjour. If the check ends here, verify the installed bundle and Local Network access. |
+| `Verified the selected phone through Bonjour and Xcode` | The targeted check succeeded. Wait for **Connection check passed** before starting the live handoff. |
+| `No visible pairing socket or unique Apple pairing record` | Keep Wi-Fi on. Check Xcode’s wireless connection and the saved device mapping. Reopen the phone’s page and retry when macOS sees its Bonjour service. |
+| `macOS filter request failed` | The live approval or filter step failed. Record the numeric code and verify rollback. An unrelated Apple Events log entry during preflight cannot establish this failure. |
 | `matched` | The endpoint was found. Check the subsequent log entry for pairing, Xcode or rule validation errors. |
 | `JSONDecodeError` | Check the reported component, app build and Tailscale CLI mode. |
 
