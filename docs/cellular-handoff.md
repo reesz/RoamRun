@@ -31,7 +31,7 @@ Put `$HOME/.local/bin` first on your PATH. Preserve an existing CLI link if it b
 
 1. Pair the phone with Xcode, connect both devices to Tailscale, disconnect USB and keep the phone unlocked. Allow local network access in macOS if requested.
 2. In RoamRun, enable **Settings → Network → Keep debugging on cellular**. Start the bridge and wait for **On this Wi‑Fi**.
-3. Switch on **Cellular handoff** on the phone's detail page. Approve the macOS administrator prompt. Local pairing and Bonjour announcements from this phone are temporarily filtered on this Mac. Other local discovery features for the phone may be affected.
+3. Use **Check connection** on the phone’s page to test from the running app without applying a filter. After **Connection check passed**, leave Wi-Fi on. For a live handoff, switch on **Cellular handoff** and approve the macOS administrator prompt. Local pairing and Bonjour announcements from this phone are temporarily filtered on this Mac. Other local discovery features for the phone may be affected.
 4. Keep Wi-Fi on until the **Cellular handoff** panel says **Ready to switch**. That requires an established data connection and a successful Xcode device query. **On this Wi-Fi**, a green Tailscale indicator and `ready=true` alone cannot confirm handoff. Disable Wi-Fi on the phone only. Leave cellular data and Tailscale on. Detection may take a minute.
 5. On **Cellular active**, the temporary filter has been removed. The helper checks Xcode about every seven seconds for up to an hour. This uses mobile data and battery. If the tunnel closes or the phone sleeps, rejoin Wi-Fi to establish a new session.
 
@@ -57,6 +57,21 @@ The helper matches an established `remotepairingd` connection on the saved port 
 A failed check leaves the filter off. If Bonjour disagrees, check the selected profile and its saved peer. If the route changes, keep the phone awake and retry once the LAN path is stable. A different phone passing the check cannot authorize this one.
 
 These are preflight checks. Once the filter is active the direct socket can close. The handoff panel then checks the live Tailscale tunnel and Xcode. **A passing preflight alone does not mean you can switch off Wi-Fi.**
+
+## If Terminal succeeds but the app fails
+
+Open the selected phone’s **Activity log** and click **Check connection**. It starts the bundled helper in the same app environment as the switch. It does not request administrator privileges, start keepalive or load filter rules. Use **Cancel check** to stop. A live handoff always checks again.
+
+The helper sets `TERM=dumb` for the Tailscale subprocess if the parent has no terminal setting. This selects CLI mode for the combined Mac app and CLI. After waking the peer, the helper polls for up to 15 seconds for the selected peer’s current endpoint to match a LAN neighbor. The latest status, pairing and identity checks must still pass.
+
+| Cellular handoff log entry | What to check |
+| --- | --- |
+| `endpoint missing` | Tailscale did not report a current direct endpoint at that sample. Leave Wi-Fi on while it retries. |
+| `endpoint private IPv4` and `no match` | Tailscale reported an address, but the app could not match it to an unambiguous neighbor. Check macOS **Privacy & Security → Local Network**, the active interface and the IPv4 neighbor count. |
+| `matched` | The endpoint was found. Check the subsequent log entry for pairing, Xcode or rule validation errors. |
+| `JSONDecodeError` | Check the reported component, app build and Tailscale CLI mode. |
+
+The app drains stderr and keeps tagged summaries, exception types and stage information. It discards raw tracebacks and command output. Share only the **Cellular handoff** lines. Other Activity log entries may contain identifiers. A successful `--recent-route` check can still use the current route. Historical lookup only runs after the direct check times out and recent-route matching was explicitly requested.
 
 ## If the phone disappears
 

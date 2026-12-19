@@ -43,20 +43,26 @@ struct HandoffPanel: View {
                             handoff.dismiss()
                         }.buttonStyle(.borderless)
                     }
-                    Toggle("Cellular handoff", isOn: Binding(get: {
-                        active
-                    }, set: { on in
-                        if on {
-                            handoff.start(profile, status: status)
-                        } else {
+                    if active, handoff.checkingOnly {
+                        Button("Cancel check") {
                             handoff.stop(profile.id)
                         }
-                    }))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .disabled((!active && reason != nil) || event?.phase == .stopping)
-                    .help(active ? "Stop keepalive and release this phone’s filter" : reason ??
-                        "Prepare a Tailscale tunnel before leaving Wi-Fi")
+                    } else {
+                        Toggle("Cellular handoff", isOn: Binding(get: {
+                            active
+                        }, set: { on in
+                            if on {
+                                handoff.start(profile, status: status)
+                            } else {
+                                handoff.stop(profile.id)
+                            }
+                        }))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .disabled((!active && reason != nil) || event?.phase == .stopping)
+                        .help(active ? "Stop keepalive and release this phone’s filter" : reason ??
+                            "Prepare a Tailscale tunnel before leaving Wi-Fi")
+                    }
                 }
                 if let event {
                     if [.checking, .authorizing, .stopping, .restoring].contains(event.phase) {
@@ -86,6 +92,12 @@ struct HandoffPanel: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                }
+                if !active, reason == nil {
+                    Button("Check connection") {
+                        handoff.start(profile, status: status, checkOnly: true)
+                    }
+                    .help("Run the app’s preflight without applying a filter. See Activity log for details.")
                 }
             }
             .padding(14)
@@ -163,7 +175,10 @@ struct HandoffMenuItem: View {
             }
         } label: {
             if active {
-                Label("Stop Handoff · \(event?.caption ?? "Starting")", systemImage: "stop.circle")
+                Label(
+                    handoff.checkingOnly ? "Cancel connection check" : "Stop Handoff · \(event?.caption ?? "Starting")",
+                    systemImage: "stop.circle"
+                )
             } else {
                 Label(event?.caption ?? "Cellular Handoff…", systemImage: "antenna.radiowaves.left.and.right")
             }

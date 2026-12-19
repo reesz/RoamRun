@@ -44,7 +44,7 @@ final class AppCoordinator: ObservableObject {
 
     let capture = BonjourCapture()
     let logStore = LogStore()
-    let handoff = CellularHandoff()
+    private(set) lazy var handoff = CellularHandoff(log: logStore)
 
     private let store = ProfileStore()
     private var tailscaleClient = TailscaleClient()

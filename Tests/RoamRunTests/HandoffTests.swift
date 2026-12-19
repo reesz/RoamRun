@@ -29,6 +29,42 @@ import Testing
     #expect(event.display(at: now).phase == .retrying)
 }
 
+@Test func handoffShowsPathProgressWithoutGivingTheSwitchSignal() throws {
+    let update = try #require(HandoffEvent
+        .parse(#"@handoff {"phase":"checking","message":"Waiting for the local path"}"#))
+    #expect(update.instruction == "Waiting for the local path")
+    #expect(update.display(at: .now).phase == .checking)
+}
+
+@Test func preflightSuccessIsDistinctFromALiveHandoff() throws {
+    let update = try #require(HandoffEvent.parse(#"@handoff {"phase":"checked"}"#))
+    #expect(update.display(at: .now).phase != .ready)
+    #expect(update.checked == nil)
+    #expect(update.links == nil)
+}
+
+@MainActor
+@Test func handoffDrainsOnlySafeDiagnosticsIntoTheSelectedDeviceLog() async throws {
+    let pipe = Pipe(), store = LogStore(), device = UUID()
+    let output = """
+    /private/path: a traceback that must not appear
+    @handoff-log Path sample 1: endpoint missing, neighbors 3 IPv4 / 4 IPv6, no match
+    @handoff-log Path sample 2: endpoint private IPv4, neighbors 4 IPv4 / 4 IPv6, matched
+    @handoff-log Path sample 3: endpoint 192.0.2.1, neighbors 4 IPv4 / 4 IPv6, matched
+    @handoff-log Tailscale failed (TimeoutExpired)
+    @handoff {"phase":"ready"}
+    """
+    try pipe.fileHandleForWriting.write(contentsOf: Data(output.utf8))
+    try pipe.fileHandleForWriting.close()
+    await CellularHandoff.readDiagnostics(pipe.fileHandleForReading, log: store, device: device)
+    #expect(store.lines.count == 3)
+    #expect(store.appended[device] == 3)
+    #expect(store.lines.allSatisfy {
+        $0.device == device && !$0.text.contains("192.0.2.1") && !$0.text.contains("private/path")
+    })
+    #expect(store.lines.last?.text.contains("TimeoutExpired") == true)
+}
+
 @MainActor
 @Test func handoffRequiresAnIdentifiedLocalDeviceAndOneSession() {
     #expect(CellularHandoff.reason(for: .local, known: true, enabled: true, inUse: false) == nil)

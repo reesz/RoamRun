@@ -1,11 +1,15 @@
 """Reproduce the two-phone preflight with synthetic OS output. Never contact a device."""
 import base64
+import contextlib
+import io
 import ipaddress
 import json
+import os
 from pathlib import Path
 import runpy
 import socket
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -23,6 +27,19 @@ TAG = base64.b64encode(bytes.fromhex(KEY)).decode()[:5]
 def connection(host, port=49152, owner="remotepairingd", state="ESTABLISHED"):
     family = "tcp6" if ":" in host else "tcp4"
     return f"{family} 0 0 local.42319 {host}.{port} {state} 0 0 {owner}:345"
+
+
+class LaunchTests(unittest.TestCase):
+    def test_tailscale_gets_cli_environment_even_without_a_terminal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tool = Path(directory) / "Tailscale"
+            tool.write_text('#!/usr/bin/python3 -IB\nimport os\nprint(os.environ.get("TERM") or "GUI", end="")\n')
+            tool.chmod(0o700)
+            for term, expected in [(None, "dumb"), ("", "dumb"), ("xterm", "xterm")]:
+                env = {} if term is None else {"TERM": term}
+                with self.subTest(term=term), patch.dict(os.environ, env, clear=True), patch.dict(g, TS=str(tool)):
+                    self.assertEqual(helper["output"](str(tool), "status", "--json"), expected)
+                    self.assertEqual(os.environ.get("TERM"), term)
 
 
 class PairingTests(unittest.TestCase):
@@ -56,7 +73,7 @@ class PairingTests(unittest.TestCase):
             item.start()
             self.addCleanup(item.stop)
 
-    def output(self, command, *args):
+    def output(self, command, *args, deadline=None):
         return {
             g["TS"]: json.dumps({"Peer": {"a": self.peer, "b": self.other}}),
             "/usr/sbin/arp": "\n".join(self.arp),
@@ -72,6 +89,73 @@ class PairingTests(unittest.TestCase):
 
     def preflight(self, recent=False):
         return helper["discover"](self.profile, recent)
+
+    def test_ui_check_finishes_without_applying_rules_or_requesting_admin(self):
+        argv = ["helper", "check", self.profile["displayName"], "--bonjour", "--ui-events", "--profile-id", "one"]
+        def syntax_only(args, **kwargs):
+            self.assertEqual(args[:2], ["/sbin/pfctl", "-n"])
+            return subprocess.CompletedProcess(args, 0)
+        buf = io.StringIO()
+        with patch.object(sys, "argv", argv), patch.dict(g, load_profile=lambda name: self.profile), \
+                patch.object(subprocess, "run", syntax_only), contextlib.redirect_stdout(buf), \
+                contextlib.redirect_stderr(io.StringIO()), patch.object(g["signal"], "signal"):
+            helper["main"]()
+        phases = [json.loads(line.split(" ", 1)[1])["phase"] for line in buf.getvalue().splitlines()
+                  if line.startswith("@handoff ")]
+        self.assertEqual(phases, ["checking", "checked"])
+
+    def test_idle_peer_becomes_direct_after_ten_seconds(self):
+        self.peer["CurAddr"] = ""
+        clock = [0]
+        def wait(seconds):
+            clock[0] += seconds
+            if clock[0] >= 10:
+                self.peer["CurAddr"] = LAN + ":44321"
+        with patch.object(g["time"], "monotonic", lambda: clock[0]), patch.object(g["time"], "sleep", wait):
+            self.assertIn(LAN, self.preflight()[1])
+        self.assertGreaterEqual(clock[0], 10)
+        self.assertLessEqual(clock[0], 15)
+
+    def test_waits_for_neighbor_even_with_a_direct_endpoint(self):
+        rows, self.arp = self.arp, []
+        def wait(seconds):
+            if wait_mock.call_count >= 3:
+                self.arp = rows
+        with patch.object(g["time"], "sleep", side_effect=wait) as wait_mock:
+            self.assertIn(LAN, self.preflight()[1])
+
+    def test_route_wait_is_bounded_and_reports_only_categories(self):
+        for endpoint, kind in [("", "missing"), (LAN + ":44321", "private IPv4")]:
+            self.peer["CurAddr"] = endpoint
+            self.arp = []
+            now = [0]
+            def wait(seconds):
+                now[0] += seconds
+                self.assertLessEqual(now[0], 15)
+            err = io.StringIO()
+            with self.subTest(kind=kind), patch.dict(g, GUI=True), contextlib.redirect_stderr(err), \
+                    contextlib.redirect_stdout(io.StringIO()), patch.object(g["time"], "monotonic", lambda: now[0]), \
+                    patch.object(g["time"], "sleep", wait), self.assertRaisesRegex(SystemExit, "No direct") as caught:
+                self.preflight()
+            self.assertIn(kind, str(caught.exception))
+            self.assertIn(kind, err.getvalue())
+            self.assertNotIn(LAN, err.getvalue())
+            self.assertNotIn(KEY, err.getvalue())
+            self.assertNotIn(self.profile["displayName"], err.getvalue())
+
+    def test_cli_gui_output_has_a_specific_safe_error(self):
+        def wrong_mode(*args, **kwargs):
+            return "The Tailscale GUI failed to start (sensitive details)"
+        with patch.dict(g, output=wrong_mode), self.assertRaisesRegex(SystemExit, "Tailscale.*JSONDecodeError") as caught:
+            self.preflight()
+        self.assertNotIn("sensitive details", str(caught.exception))
+
+    def test_cancellation_and_changed_bridge_stop_discovery(self):
+        with patch.dict(g, cancelled=lambda: True), self.assertRaises(SystemExit):
+            self.preflight()
+        states = iter(["local", "off"])
+        with patch.dict(g, read_bridge=lambda p: {"state": next(states, "off")}), self.assertRaises(SystemExit):
+            self.preflight()
 
     def test_ipv4_pairing_limits_rules_to_the_selected_phone(self):
         iface, hosts, port = self.preflight()

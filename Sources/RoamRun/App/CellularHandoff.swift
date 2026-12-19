@@ -4,7 +4,7 @@ import Foundation
 
 struct HandoffEvent: Codable, Equatable, Sendable {
     enum Phase: String, Codable {
-        case checking, authorizing, bridging, ready, restoring, holding, retrying
+        case checking, checked, authorizing, bridging, ready, restoring, holding, retrying
         case stopping, disconnected, finished, failed
     }
 
@@ -23,6 +23,7 @@ struct HandoffEvent: Codable, Equatable, Sendable {
     var caption: String {
         switch phase {
         case .checking: "Checking phone"
+        case .checked: "Connection check passed"
         case .authorizing: "Waiting for approval"
         case .bridging: "Preparing tunnel"
         case .ready: "Ready to switch"
@@ -38,7 +39,8 @@ struct HandoffEvent: Codable, Equatable, Sendable {
 
     var instruction: String {
         switch phase {
-        case .checking: "Keep the phone unlocked and on this Wi-Fi while its local address is verified."
+        case .checking: message ?? "Keep the phone unlocked and on this Wi-Fi while its local address is verified."
+        case .checked: "No filter was applied. Keep Wi-Fi on, turn on Cellular handoff and wait for Ready to switch."
         case .authorizing: "Approve the temporary network filter in the macOS dialog."
         case .bridging: "Stay on Wi-Fi. Waiting for Xcode to respond through Tailscale."
         case .ready: "Turn off Wi-Fi on the phone now. Keep Tailscale on and the phone awake."
@@ -76,7 +78,31 @@ struct HandoffEvent: Codable, Equatable, Sendable {
 final class CellularHandoff: ObservableObject {
     @Published private(set) var device: UUID?
     @Published private(set) var event: HandoffEvent?
+    @Published private(set) var checkingOnly = false
     private var running: Process?
+    private let log: LogStore
+
+    init(log: LogStore) {
+        self.log = log
+    }
+
+    // Drain stderr separately. Only the helper's diagnostic records belong in the device log.
+    nonisolated static func readDiagnostics(_ handle: FileHandle, log: LogStore, device: UUID) async {
+        let prefix = "@handoff-log "
+        do {
+            for try await line in handle.bytes.lines where line.hasPrefix(prefix) {
+                let message = line.dropFirst(prefix.count)
+                guard message.utf8.count <= 200 else { continue }
+                let path = #/Path sample \d+: endpoint (?:missing|unrecognized|(?:private|public) IPv[46]), neighbors \d+ IPv4 \/ \d+ IPv6, (?:no match|matched)/#
+                let error = #/(?:Tailscale|arp|ndp|route|netstat|log|Helper) failed \([A-Za-z]+\)/#
+                guard message.wholeMatch(of: path) != nil || message.wholeMatch(of: error) != nil ||
+                    message == "Checking recent Tailscale routes after direct path timeout" else { continue }
+                await log.log("Cellular handoff · \(message)", device: device)
+            }
+        } catch {
+            await log.log("Cellular handoff · Could not read helper diagnostics", device: device)
+        }
+    }
 
     var busy: Bool {
         running != nil
@@ -120,7 +146,7 @@ final class CellularHandoff: ObservableObject {
                            enabled: DeviceNetwork.keepOnCellular, inUse: busy)
     }
 
-    func start(_ p: DeviceProfile, status: BridgeStatus, recentRoute: Bool = false) {
+    func start(_ p: DeviceProfile, status: BridgeStatus, recentRoute: Bool = false, checkOnly: Bool = false) {
         guard !busy, Snapshot.fakeProfiles == nil, Self.available(p),
               reason(p, status: status) == nil else { return }
         device = p.id
@@ -128,13 +154,14 @@ final class CellularHandoff: ObservableObject {
             event = HandoffEvent(phase: .failed, message: "The handoff helper is missing from this build.")
             return
         }
-        let task = Process(), pipe = Pipe()
+        let task = Process(), pipe = Pipe(), errors = Pipe()
         task.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        task.arguments = ["-IB", url.path, "on", p.displayName, "--bonjour", "--keepalive", "--ui-events",
-                          "--profile-id", p.id.uuidString] + (recentRoute ? ["--recent-route"] : [])
+        task.arguments = ["-IB", url.path, checkOnly ? "check" : "on", p.displayName, "--bonjour", "--ui-events",
+                          "--profile-id", p.id.uuidString] + (checkOnly ? [] : ["--keepalive"]) +
+            (recentRoute ? ["--recent-route"] : [])
         task.standardInput = FileHandle.nullDevice
         task.standardOutput = pipe
-        task.standardError = FileHandle.nullDevice
+        task.standardError = errors
         do {
             try task.run()
         } catch {
@@ -145,7 +172,13 @@ final class CellularHandoff: ObservableObject {
             return
         }
         running = task
+        checkingOnly = checkOnly
+        log.log(checkOnly ? "Cellular handoff · Checking connection only" : "Cellular handoff · Starting preflight",
+                device: p.id)
         event = HandoffEvent(phase: .checking)
+        let diagnostics = Task.detached { [log, id = p.id] in
+            await CellularHandoff.readDiagnostics(errors.fileHandleForReading, log: log, device: id)
+        }
         Task.detached { [weak self] in
             do {
                 for try await line in pipe.fileHandleForReading.bytes.lines {
@@ -159,23 +192,35 @@ final class CellularHandoff: ObservableObject {
                 }
             }
             task.waitUntilExit()
+            await diagnostics.value
             await self?.ended(task)
         }
     }
 
     private func receive(_ update: HandoffEvent, from task: Process) {
         guard running === task, event?.phase != .stopping else { return }
+        if update.phase == .failed {
+            log.log("Cellular handoff · \(update.instruction)", device: device)
+        } else if update.phase == .checked {
+            log.log("Cellular handoff · Connection check passed without applying a filter", device: device)
+        }
         event = update
     }
 
     private func ended(_ task: Process) {
         guard task === running else { return }
         running = nil
+        checkingOnly = false
         if event?.phase == .stopping {
             event = nil
             device = nil
+        } else if event?.phase == .checked, task.terminationStatus == 0 {
+            return
         } else if event?.phase != .failed, event?.phase != .disconnected {
             event = HandoffEvent(phase: task.terminationStatus == 0 ? .finished : .failed)
+            if task.terminationStatus != 0 {
+                log.log("Cellular handoff · Helper exited with status \(task.terminationStatus)", device: device)
+            }
         }
     }
 
