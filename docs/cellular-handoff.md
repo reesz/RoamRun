@@ -39,6 +39,25 @@ Turn the same switch off to stop early, or use **Stop Handoff** in the menu bar.
 
 The app checks the selected profile, the current Tailscale endpoint, the neighbor table and a live local pairing socket. When Tailscale keeps a public route after a handoff, the app may offer **Check recent route and retry**. Use that option only on the same trusted Wi-Fi. It also checks recent route records and rejects ambiguous matches.
 
+## Check an IPv4 or IPv6 pairing
+
+macOS can choose either address family for RemotePairing. Keep the iPhone on the Mac’s Wi-Fi and unplug USB. At **On this Wi-Fi**, run this check with the saved phone name. It verifies connectivity and parses the proposed filter rules without loading them or requesting administrator privileges.
+
+```sh
+app="$HOME/Applications/RoamRun Handoff.app"
+/usr/bin/python3 -IB "$app/Contents/Resources/deploy-ios-bridge" check "Test Phone" --bonjour
+```
+
+The helper matches an established `remotepairingd` connection on the saved port to the selected Tailscale peer’s LAN neighbor. A link-local IPv6 connection still works. If macOS chose IPv4, the helper also requires all of the following.
+
+- A single private LAN IPv4 address for that neighbor and a matching result for the phone’s saved Bonjour hostname.
+- A route through the same interface, a successful Xcode query for the saved UDID and no other Tailscale peer using that neighbor.
+- The same peer key, route endpoint, neighbor addresses and live pairing connection when checked again.
+
+A failed check leaves the filter off. If Bonjour disagrees, check the selected profile and its saved peer. If the route changes, keep the phone awake and retry once the LAN path is stable. A different phone passing the check cannot authorize this one.
+
+These are preflight checks. Once the filter is active the direct socket can close. The handoff panel then checks the live Tailscale tunnel and Xcode. **A passing preflight alone does not mean you can switch off Wi-Fi.**
+
 ## If the phone disappears
 
 1. Rejoin the Mac’s Wi-Fi, keep the phone unlocked and check Tailscale on both devices. A lost session needs Wi-Fi again. A second network is unnecessary. Stop an interrupted handoff and allow the filter to clear.

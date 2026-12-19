@@ -44,15 +44,21 @@ def mac(v):
 
 def neighbors():
     records = {}
+    ambiguous = set()
+    def remember(host, hardware, interface):
+        entry = (mac(hardware), interface)
+        if host in records and records[host] != entry:
+            ambiguous.add(host)
+        records[host] = entry
     for line in output('/usr/sbin/arp', '-an').splitlines():
         m = re.search(r'\(([^)]*)\) at ([\da-f:]+) on (en\d+)\b', line)
         if m:
-            records[m[1]] = (mac(m[2]),m[3])
+            remember(m[1], m[2], m[3])
     for line in output('/usr/sbin/ndp', '-an').splitlines():
         f = line.split()
         if len(f) > 3 and ':' in f[0] and ':' in f[1] and re.fullmatch('en[0-9]+', f[2]):
-            records[f[0].split('%')[0]] = (mac(f[1]),f[2])
-    return records
+            remember(f[0].split('%')[0], f[1], f[2])
+    return {h: entry for h, entry in records.items() if h not in ambiguous}
 
 def load_profile(name):
     profiles = json.loads((BASE / 'profiles.json').read_text())
@@ -74,16 +80,22 @@ def sockets():
             h, _, port = r[4].rpartition('.')
             yield h.split('%')[0], port, line.lower()
 
-def saved_peer(p):
+def endpoint(peer):
+    return (peer.get('CurAddr') or '').rpartition(':')[0].strip('[]')
+
+def saved_peer(p, exclusive=None):
     status = json.loads(output(TS,'status','--json'))
     peers = [v for v in status['Peer'].values() if p['providerIP'] in v.get('TailscaleIPs',[])]
     require(len(peers)==1 and peers[0].get('Online') and peers[0].get('OS')=='iOS', 'Need the saved iPhone online in Tailscale.')
     peer = peers[0]
     require(p['providerHostName'].rstrip('.') in [peer['HostName'], peer['DNSName'].rstrip('.'), peer['DNSName'].split('.')[0]], 'Tailscale name changed. Recheck mapping.')
+    if exclusive:
+        require(not any(endpoint(other) in exclusive for other in status['Peer'].values() if other is not peer),
+                'Another Tailscale peer shares this LAN neighbor. No change.')
     return peer
 
-def matched_recent_route(peer,cache,port):
-    """Allow a recently verified local path only if its same-device pairing socket is still present."""
+def matched_recent_route(peer,cache):
+    """Find a candidate only. Discovery still requires a matching live pairing socket."""
     import base64
     key=peer.get('PublicKey','').split(':')[-1]
     require(re.fullmatch('[a-f0-9]{64}',key),'Tailscale did not identify this peer.')
@@ -101,11 +113,44 @@ def matched_recent_route(peer,cache,port):
     addrs=[a for a,tags in records.items() if len(tags)>=2 and set(tags)=={tag}]
     require(len(addrs)==1,'No unambiguous recent direct route. Wait for a local Tailscale path.')
     addr=addrs[0]
-    active=[h for h,n,line in sockets() if n==str(port) and 'remotepair' in line and cache.get(h)==cache[addr]]
-    require(len(set(active))==1 and ipaddress.ip_address(active[0]).is_link_local,'Local pairing endpoint changed.')
     require(not any(set(tags)!={tag} for a,tags in records.items() if cache[a]==cache[addr]),'Neighbor changed between devices.')
-    print('Using repeated recent Tailscale route records and one matching live local pairing socket.',flush=True)
     return addr
+
+def pairing_hosts(port):
+    return {h for h, n, line in sockets() if n == str(port)
+            and re.search(r'(?:^|\s)remotepairingd(?::\d+)?(?:\s|$)', line)}
+
+def verify_ipv4(p, peer, addr, hosts, identity, port):
+    """Bind the selected phone's Bonjour identity, Xcode session and LAN route to one IPv4."""
+    ipv4 = {h for h in hosts if ipaddress.ip_address(h).version == 4}
+    require(len(ipv4) == 1, 'Expected one IPv4 address for this LAN neighbor. No change.')
+    host = next(iter(ipv4))
+    require(any(ipaddress.ip_address(host) in ipaddress.ip_network(net)
+                for net in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')),
+            'Pairing needs a private LAN IPv4 address. No change.')
+    hardware, interface = identity
+    require(re.fullmatch(r'(?:[0-9a-f]{2}:){5}[0-9a-f]{2}', hardware)
+            and int(hardware[:2], 16) & 1 == 0 and hardware != '00:00:00:00:00:00',
+            'Invalid LAN neighbor. No change.')
+    name = p.get('bonjourHost', '').rstrip('.').lower()
+    require(name.endswith('.local') and len(name) > 6, 'Saved Bonjour hostname missing. Check the phone mapping.')
+    try:
+        answers = socket.getaddrinfo(name + '.', port, socket.AF_INET, socket.SOCK_STREAM)
+    except socket.gaierror:
+        raise SystemExit('Cannot resolve the saved Bonjour name. Keep the phone on this Wi-Fi and retry.')
+    require({answer[4][0] for answer in answers} == {host},
+            'Bonjour and the pairing IPv4 address disagree. Check the selected phone mapping.')
+    require(check_device(p), 'Xcode cannot reach the selected device. Unlock it and check pairing.')
+    route = output('/sbin/route', '-n', 'get', host)
+    require(re.findall(r'^\s*interface:\s*(\S+)', route, re.M) == [interface],
+            'The pairing route uses another interface. No change.')
+    current_peer = saved_peer(p, exclusive=hosts)
+    require(peer.get('PublicKey') and current_peer.get('PublicKey') == peer['PublicKey']
+            and endpoint(current_peer) == endpoint(peer), 'Tailscale path changed. Retry on Wi-Fi.')
+    current_cache = neighbors()
+    require(current_cache.get(addr) == identity and {h for h, v in current_cache.items() if v == identity} == hosts
+            and host in pairing_hosts(port), 'Local pairing endpoint changed. Retry on Wi-Fi.')
+    print('Verified IPv4 pairing with Bonjour, Xcode and the selected Tailscale peer.', flush=True)
 
 def discover(p,recent=False):
     port=int(p['remotePairingPort'])
@@ -117,16 +162,26 @@ def discover(p,recent=False):
         pass
     time.sleep(1)
     peer = saved_peer(p)
-    addr = peer.get('CurAddr','').rpartition(':')[0].strip('[]')
+    addr = endpoint(peer)
     cache=neighbors()
-    if addr not in cache and recent:
-        addr=matched_recent_route(peer,cache,port)
+    using_recent = addr not in cache and recent
+    if using_recent:
+        addr=matched_recent_route(peer,cache)
     require(addr in cache,'No direct Tailscale endpoint in the LAN neighbor table. Keep the phone awake and retry.')
     identity=cache[addr]
     hosts={h for h,item in cache.items() if item==identity}
-    direct={h for h,n,line in sockets() if n==str(port) and 'remotepair' in line}
-    require(any(ipaddress.ip_address(h).is_link_local for h in hosts & direct), 'Could not match the Tailscale peer to a live local pairing socket. No change.')
     require(len(hosts)<=12 and all(ipaddress.ip_address(h).is_private and not ipaddress.ip_address(h).is_loopback for h in hosts),'Unexpected addresses for phone. No change.')
+    active = hosts & pairing_hosts(port)
+    require(active, 'Could not match the Tailscale peer to a live local pairing socket. No change.')
+    if using_recent:
+        require(len(active) == 1, 'Local pairing endpoint changed.')
+    endpoints = [ipaddress.ip_address(h) for h in active]
+    if not any(ip.version == 6 and ip.is_link_local for ip in endpoints):
+        require(any(ip.version == 4 for ip in endpoints),
+                'No matching IPv4 or link-local RemotePairing connection. No change.')
+        verify_ipv4(p, peer, addr, hosts, identity, port)
+    if using_recent:
+        print('Using repeated recent Tailscale route records and one matching live local pairing socket.',flush=True)
     require(not list((BASE.parent/'DeployIOS/queue').glob('*/job.json')), 'Pending deploy-ios jobs. Wait for them before changing the connection.')
     return identity[1], sorted(hosts), port
 

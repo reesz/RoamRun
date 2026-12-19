@@ -1,6 +1,7 @@
 """Isolated admin script and UI checks. Never load a live rule or contact a device."""
 from pathlib import Path
 import tempfile,runpy,subprocess as sp,os,time,signal,json,shlex
+sp.run(['/usr/bin/python3', '-IB', str(Path(__file__).with_name('test-handoff-pairing.py'))], check=True)
 m=runpy.run_path(str(Path(__file__).resolve().parents[1]/"Resources/deploy-ios-bridge"))
 key='a'*24
 rules=m['rules_for']("en0",["192.0.2.77","fe80::f00d","fd00::7"],49152,True)
