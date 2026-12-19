@@ -86,18 +86,19 @@ extension AppCoordinator {
     /// can't succeed — the port taken, say — must not defer the release of an old
     /// one for ever, and that release may well be what frees the port.
     nonisolated static func due(portChanged: Bool, published: Bool, listening: Bool,
-                                hasBuilds: Bool, publishJustFailed: Bool) -> Due
+                                hasBuilds: Bool, publishJustFailed: Bool, keepPage: Bool = false) -> Due
     {
+        let wanted = hasBuilds || keepPage
         if published && portChanged {
             return .releaseOldPort
         }
-        if published && !hasBuilds {
+        if published && !wanted {
             return .stopServing
         }
         if published && !listening {
             return .restartListener
         }
-        if !published && hasBuilds {
+        if !published && wanted {
             return publishJustFailed ? .nothing : .publish
         }
         return .nothing
@@ -212,6 +213,7 @@ extension AppCoordinator {
     }
 
     nonisolated static let otaPortKey = "otaPort"
+    nonisolated static let keepInstallPageKey = "keepInstallPage"
     /// A port of RoamRun's own, rather than a path on the tailnet's `:443`.
     /// 443 carries whatever else the user serves, so a mistake there is theirs,
     /// not ours — and Funnel can only publish 443, 8443 and 10000, so a port
@@ -259,12 +261,13 @@ extension AppCoordinator {
             // the address dead until the next tick; leaving it up costs nothing.
             return
         }
+        let keepPage = AppID.settings?.bool(forKey: Self.keepInstallPageKey) == true
         // Offer cleanup a turn before retrying a failed publish.
         let due = Self.due(portChanged: otaPublished.map {
             $0.port != Self.otaPort
         } ?? false,
         published: otaPublished != nil, listening: otaServer?.listening == true,
-        hasBuilds: !apps.isEmpty, publishJustFailed: publishWork.yieldToSweep)
+        hasBuilds: !apps.isEmpty, publishJustFailed: publishWork.yieldToSweep, keepPage: keepPage)
         let sweep = publishWork.offerSweep(due: due,
                                            changeInProgress: Self.publishLock.withLock {
                                                Self.changingServe
@@ -281,9 +284,8 @@ extension AppCoordinator {
                 }
             }
         }
-        guard !apps.isEmpty else {
-            // Deleting the folder is the off switch, whether or not the page ever
-            // got published: the listener goes either way, one still coming up too.
+        guard keepPage || !apps.isEmpty else {
+            // Stop even a listener still starting if the last build and opt-in are gone.
             otaAttempt += 1
             otaServer?.stop()
             otaServer = nil

@@ -9,6 +9,8 @@ struct SettingsView: View {
 
     @AppStorage("networkInterface") private var networkInterface = ""
     @AppStorage(DeviceNetwork.keepOnCellularKey) private var keepOnCellular = false
+    @AppStorage(AppCoordinator.keepInstallPageKey) private var keepInstallPage = false
+    @State private var installAddress: String?
     @AppStorage(UpdateCheck.automaticKey) private var checkForUpdates = false
     private let interfaces = InterfaceMonitor.ipv4Addresses()
 
@@ -56,6 +58,26 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                    Toggle("Keep the Tailscale install page available when empty", isOn: $keepInstallPage)
+                        .onChange(of: keepInstallPage) { _ in
+                            if Snapshot.path == nil {
+                                coordinator.startOTAIfNeeded()
+                            }
+                        }
+                    if keepInstallPage {
+                        Text(installAddress ?? "Checking the Tailscale address…")
+                            .font(.caption)
+                            .textSelection(.enabled)
+                            .task {
+                                let host = await Blocking.run {
+                                    AppCoordinator.currentHost()
+                                }
+                                installAddress = host.map {
+                                    "https://\($0):\(AppCoordinator.otaPort)/"
+                                }
+                                    ?? "Check Tailscale and HTTPS on this Mac."
+                            }
+                    }
                     Toggle("Keep debugging on cellular", isOn: $keepOnCellular)
                     Text(
                         "Keep a bridged Xcode session over mobile data. If a Tailscale iPhone shows On this Wi‑Fi, turn on Cellular handoff on its device page. Wait for Ready to switch before turning off Wi‑Fi on the phone. Starting a new session requires Wi‑Fi."

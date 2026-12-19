@@ -28,6 +28,14 @@ a terminal it also draws the address as a QR code. Open the address on the devic
   ignored when the new build names none of your devices, so that it cannot remove a build that
   does install.
 
+## Test one bookmark before publishing a build
+
+On the Mac that will host downloads, enable **Settings → Network → Keep the Tailscale install page available when empty**. The address appears below the switch. Enable this only on a trusted network of devices with Tailscale HTTPS configured. Open that full address in Safari on each phone. With no builds stored, the page says **No builds yet**. Bookmark it, disconnect Wi-Fi on a phone and refresh over cellular to check access.
+
+The page stays available while this Mac is awake and RoamRun and Tailscale are running. A phone can install directly from the page even if no Xcode tunnel exists. Safari asks for confirmation. Anyone who can reach the page can download its builds, including their signing information. Check who can access the host and port before publishing.
+
+The switch is off by default. Turning it off restores normal behavior, where a stored build keeps the page online. Each Mac serves its own builds. To use one bookmark, publish the signed IPAs on one host.
+
 ## What it needs
 
 **An .ipa signed for Release Testing (Ad Hoc) or Enterprise.** Both take a paid Apple Developer
@@ -169,8 +177,9 @@ ports of its last 5 registrations. By hand: `tailscale serve --https=41443 --set
 **Anyone on your tailnet can open the page and install those builds.** On a tailnet you share,
 restrict it with Tailscale's access rules.
 
-To take the page down, delete `~/Library/Application Support/RoamRun/ota/`: RoamRun stops serving
-and gives the port back at its next look, within 30 seconds. Deleting one build's folder removes
+To take the page down, turn off **Keep the Tailscale install page available when empty** and
+move `~/Library/Application Support/RoamRun/ota/` elsewhere. RoamRun stops serving
+and gives the port back at its next look, within 30 seconds. Moving one build's folder removes
 that build. The folder is excluded from Time Machine.
 
 ## On the device

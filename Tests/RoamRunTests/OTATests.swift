@@ -678,6 +678,19 @@ extension TimingSensitive {
     #expect(TailscaleClient.serving(port: 41443, inJSON: "not json") == .unknown)
 }
 
+@Test func anEmptyInstallPageIsOnlyPublishedWhenRequested() {
+    func action(_ keep: Bool, _ builds: Bool, _ live: Bool) -> AppCoordinator.Due {
+        AppCoordinator.due(portChanged: false, published: live, listening: live,
+                           hasBuilds: builds, publishJustFailed: false, keepPage: keep)
+    }
+    #expect(action(false, false, false) == .nothing)
+    #expect(action(true, false, false) == .publish)
+    #expect(action(true, false, true) == .nothing)
+    #expect(action(false, false, true) == .stopServing)
+    #expect(action(false, true, true) == .nothing)
+    #expect(action(false, true, false) == .publish)
+}
+
 @Test func aPortThatCantWorkIsIgnoredRatherThanRetriedForEver() {
     #expect(AppCoordinator.otaPort(0) == 41443) // unset
     #expect(AppCoordinator.otaPort(41444) == 41443 + 1)

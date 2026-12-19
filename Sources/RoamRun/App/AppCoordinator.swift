@@ -399,9 +399,7 @@ final class AppCoordinator: ObservableObject {
 
     // MARK: - Over the air (the rest is in AppCoordinator+OTA.swift)
 
-    /// Serves the OTA page while the app runs. Started only when there is
-    /// something to serve, so a user who never uses it never has a listener or a
-    /// `tailscale serve` entry.
+    /// Only start a listener for a stored build or an explicitly requested empty page.
     var otaServer: OTAServer?
     /// The tailnet port and the exact target `tailscale serve` was given. Recorded
     /// because nothing else identifies the entry as ours, and `tailscale serve`

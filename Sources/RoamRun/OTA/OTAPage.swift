@@ -45,7 +45,7 @@ extension OTA {
                           now: Date = .now, in root: URL? = nil) -> String
     {
         let body = groups.isEmpty ? """
-        <p class="empty">No builds yet. Run <code>roamrun ota &lt;name&gt; &lt;App.ipa&gt;</code> on the Mac.</p>
+        <p class="empty">No builds yet. Bookmark this page in Safari and refresh it after the first build is published.</p>
         """ : groups.map { app in
             let newest = app.builds[0]
             let older = app.builds.dropFirst()
