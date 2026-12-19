@@ -87,22 +87,18 @@ final class CellularHandoff: ObservableObject {
     }
 
     // Drain stderr separately. Only the helper's diagnostic records belong in the device log.
-    nonisolated static func readDiagnostics(_ handle: FileHandle, log: LogStore, device: UUID) async {
+    nonisolated static func readDiagnostics(_ pipe: Pipe, log: LogStore, device: UUID) async {
         let prefix = "@handoff-log "
-        do {
-            for try await line in handle.bytes.lines where line.hasPrefix(prefix) {
-                let message = line.dropFirst(prefix.count)
-                guard message.utf8.count <= 200 else { continue }
-                let path = #/Path sample \d+: endpoint (?:missing|unrecognized|(?:private|public) IPv[46]), neighbors \d+ IPv4 \/ \d+ IPv6, (?:no match|matched)/#
-                let error = #/(?:Tailscale|arp|ndp|route|netstat|log|xcrun|Helper) failed \([A-Za-z]+\)/#
-                guard message.wholeMatch(of: path) != nil || message.wholeMatch(of: error) != nil ||
-                    message == "IPv4 neighbor table empty. Checking the selected phone through Bonjour" ||
-                    message == "Verified the selected phone through Bonjour and Xcode" ||
-                    message == "Checking recent Tailscale routes after direct path timeout" else { continue }
-                await log.log("Cellular handoff · \(message)", device: device)
-            }
-        } catch {
-            await log.log("Cellular handoff · Could not read helper diagnostics", device: device)
+        for await line in LineReader.lines(pipe) where line.hasPrefix(prefix) {
+            let message = line.dropFirst(prefix.count)
+            guard message.utf8.count <= 200 else { continue }
+            let path = #/Path sample \d+: endpoint (?:missing|unrecognized|(?:private|public) IPv[46]), neighbors \d+ IPv4 \/ \d+ IPv6, (?:no match|matched)/#
+            let error = #/(?:Tailscale|arp|ndp|route|netstat|log|xcrun|Helper) failed \([A-Za-z]+\)/#
+            guard message.wholeMatch(of: path) != nil || message.wholeMatch(of: error) != nil ||
+                message == "IPv4 neighbor table empty. Checking the selected phone through Bonjour" ||
+                message == "Verified the selected phone through Bonjour and Xcode" ||
+                message == "Checking recent Tailscale routes after direct path timeout" else { continue }
+            await log.log("Cellular handoff · \(message)", device: device)
         }
     }
 
@@ -173,29 +169,32 @@ final class CellularHandoff: ObservableObject {
             )
             return
         }
+        monitor(task, output: pipe, errors: errors, device: p.id, checkOnly: checkOnly)
+    }
+
+    func monitor(_ task: Process, output pipe: Pipe, errors: Pipe, device id: UUID, checkOnly: Bool) {
+        device = id
         running = task
         checkingOnly = checkOnly
         log.log(checkOnly ? "Cellular handoff · Checking connection only" : "Cellular handoff · Starting preflight",
-                device: p.id)
+                device: id)
         event = HandoffEvent(phase: .checking)
-        let diagnostics = Task.detached { [log, id = p.id] in
-            await CellularHandoff.readDiagnostics(errors.fileHandleForReading, log: log, device: id)
+        // FileHandle.bytes on two long-lived pipes can leave stdout waiting
+        // for the next stderr byte. Keep events ordered and diagnostics separate.
+        let diagnostics = Task.detached { [log] in
+            await CellularHandoff.readDiagnostics(errors, log: log, device: id)
         }
-        Task.detached { [weak self] in
-            do {
-                for try await line in pipe.fileHandleForReading.bytes.lines {
-                    if let update = HandoffEvent.parse(line) {
-                        await self?.receive(update, from: task)
-                    }
-                }
-            } catch {
-                if task.isRunning {
-                    task.terminate()
+        Task { [weak self] in
+            for await line in LineReader.lines(pipe) {
+                if let update = HandoffEvent.parse(line) {
+                    self?.receive(update, from: task)
                 }
             }
-            task.waitUntilExit()
+            await Blocking.run {
+                task.waitUntilExit()
+            }
             await diagnostics.value
-            await self?.ended(task)
+            self?.ended(task)
         }
     }
 
@@ -205,6 +204,8 @@ final class CellularHandoff: ObservableObject {
             log.log("Cellular handoff · \(update.instruction)", device: device)
         } else if update.phase == .checked {
             log.log("Cellular handoff · Connection check passed without applying a filter", device: device)
+        } else if event?.phase != update.phase {
+            log.log("Cellular handoff · \(update.display(at: .now).caption)", device: device)
         }
         event = update
     }

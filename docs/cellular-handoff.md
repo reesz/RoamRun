@@ -68,6 +68,14 @@ The helper checks the live pairing socket. If macOS exposes none on the saved po
 
 After activation the app reports whether its own data relay received traffic from this phone. A listening port alone is insufficient. The helper requires a fresh status from the app and successful Xcode checks. Only the live switch can request administrator approval. **Check connection** never runs the administrator script.
 
+## If the panel stays on Waiting for approval
+
+The helper sends progress and diagnostics on separate pipes. Earlier builds could leave the panel waiting for a diagnostic after the user approved the filter. Install the updated **whole app** so the panel and helper both receive the fix. Comparing only the helper misses changes to the app.
+
+After approval, **Preparing tunnel** should appear as soon as the helper sees the active filter. The **Activity log** records phase changes. Keep Wi-Fi on until the live panel shows **Ready to switch**. A past log entry, a packet count or a ready bridge alone cannot confirm that the phone is still ready.
+
+If the panel still shows **Waiting for approval** after approval, keep Wi-Fi on and check the bundled helper’s `status` command. If the filter is active but the panel stays frozen, choose **Stop Handoff**, verify **Temporary filter off**, and report the last **Cellular handoff** phase. Do not start a second filter.
+
 ## If Terminal succeeds but the app fails
 
 Open the selected phone’s **Activity log** and click **Check connection**. It starts the bundled helper in the same app environment as the switch. It does not request administrator privileges, start keepalive or load filter rules. Use **Cancel check** to stop. A live handoff always checks again.

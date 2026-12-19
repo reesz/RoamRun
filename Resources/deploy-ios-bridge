@@ -630,8 +630,10 @@ def activate(p, rules, keepalive=False):
                     proc.terminate()
             if not cancelled() and current()==key and (RUNTIME/'active').exists():
                 if not active:
-                    state()
                     active=True
+                    # Confirm approval immediately, before any Xcode query can block.
+                    event("bridging", deadline=read_number("expires"), packets=read_number("packets"), links=0)
+                    state()
                 if time.monotonic()>=next_check:
                     try: current_sample=sample(p)
                     except (OSError,ValueError,KeyError,sp.SubprocessError): current_sample=None

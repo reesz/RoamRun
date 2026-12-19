@@ -155,13 +155,26 @@ enum Proc {
 final class LineReader: @unchecked Sendable {
     private var pending = Data()
 
-    init(_ pipe: Pipe, onLine: @escaping (String) -> Void) {
+    /// Each pipe has its own readiness callback. Finish only after delivering
+    /// the last complete line, even when the child exits immediately.
+    static func lines(_ pipe: Pipe) -> AsyncStream<String> {
+        AsyncStream { continuation in
+            _ = LineReader(pipe, onEOF: {
+                continuation.finish()
+            }) { line in
+                continuation.yield(line)
+            }
+        }
+    }
+
+    init(_ pipe: Pipe, onEOF: @escaping @Sendable () -> Void = {}, onLine: @escaping (String) -> Void) {
         // readabilityHandler calls are serial, so onLine never runs concurrently with itself.
         nonisolated(unsafe) let onLine = onLine
         pipe.fileHandleForReading.readabilityHandler = { [self] handle in
             let data = handle.availableData
             guard !data.isEmpty else {
                 handle.readabilityHandler = nil
+                onEOF()
                 return
             }
             pending.append(data)

@@ -56,6 +56,7 @@ with tempfile.TemporaryDirectory() as test:
         self.stdin=io.StringIO();self.returncode=None
         g['RUNTIME'].mkdir(exist_ok=True)
         (g['RUNTIME']/'id').write_text(g['HOLD'].read_text())
+        (g['RUNTIME']/'expires').write_text('1000')
         (g['RUNTIME']/'active').touch()
     def poll(self):
         if not (root/'lease').exists():
@@ -64,21 +65,33 @@ with tempfile.TemporaryDirectory() as test:
             self.returncode=0
         return self.returncode
  calls=[]
+ class Clock:
+    now=100
+    def monotonic(self):return self.now
+    def time(self):return self.now
+    def sleep(self,seconds):
+        self.now+=seconds
+        assert self.now<150, 'Simulated handoff stalled'
  def device(p):
     calls.append((g['current']()!=None,g['HOLD'].exists()))
-    if len(calls)==2:g['off']()
+    if len(calls)==3:g['off']()
     return True
- with patch.dict(g,{'sample':lambda p:('ready','Ready for Xcode','cellular',3,1),'HOLD':root/'hold','RUNTIME':root/'session','lease':lambda key:root/'lease','check_device':device}),patch.object(sp,'Popen',Prompt):
+ def sample(p):
+    return ('ready','Ready for Xcode','cellular' if calls else 'wifi',3,1)
+ with patch.dict(g,{'time':Clock(),'sample':sample,'HOLD':root/'hold','RUNTIME':root/'session','lease':lambda key:root/'lease','check_device':device}),patch.object(sp,'Popen',Prompt):
     import contextlib
     buf=io.StringIO()
     with contextlib.redirect_stdout(buf),patch.dict(g,{'GUI':True}):
         g['activate']({},rules,True)
     events=[json.loads(line[len('@handoff '):]) for line in buf.getvalue().splitlines() if line.startswith('@handoff ')]
-    assert [entry['phase'] for entry in events]==['authorizing','restoring','holding','holding'],events
-    assert events[2]['links']==1 and events[2]['checked']>0
+    assert [entry['phase'] for entry in events[:3]]==['authorizing','bridging','ready'],events
+    assert events[1]['links']==0 and 'checked' not in events[1]
+    assert events[2]['links']==1 and events[2]['checked']>0 and events[2]['deadline']==1000
+    assert [entry['phase'] for entry in events[-3:]]==['restoring','holding','holding'],events
+    assert events[-1]['links']==1 and events[-1]['checked']>0
     with patch.dict(g,{'GUI':True, 'OWNER':-1}),patch.object(sp,'Popen',side_effect=AssertionError('Should not ask for admin after owner has quit')):
         g['activate']({},rules,True)
         assert not g['HOLD'].exists() and not (root/'lease').exists()
-    assert calls==[(True,True),(False,True)],calls
+    assert calls==[(True,True),(True,True),(False,True)],calls
     assert not g['HOLD'].exists() and not (root/'lease').exists()
     print('Simulated early removal and off switch verified.')
