@@ -4,6 +4,11 @@
 
 <h1 align="center">RoamRun</h1>
 
+> **Cellular handoff fork · based on v0.15.0**
+> Leave your Mac and iPhone on the same Wi-Fi while RoamRun prepares a Tailscale bridge.
+> [Build this fork and follow the handoff indicators](docs/cellular-handoff.md).
+> The upstream Homebrew cask and releases omit this experimental switch.
+
 <p align="center"><strong>Run your iOS apps wherever your device is.</strong></p>
 
 <p align="center">
@@ -84,6 +89,9 @@ The full list is in [docs/install.md](docs/install.md#requirements).
 
 ### 1. Install RoamRun
 
+For **Cellular handoff**, [build the fork from source](docs/cellular-handoff.md#install-this-fork) and skip to step 2.
+For the original upstream app, use Homebrew or the release disk image.
+
 ```sh
 brew install --cask mh-mobile/tap/roamrun
 ```
@@ -128,7 +136,7 @@ these:
 | RoamRun shows | What it means |
 |---|---|
 | **Ready for Xcode** | RoamRun is carrying the connection to the device over Tailscale or your VPN. |
-| **On this Wi‑Fi** | RoamRun found the device on the Mac's Wi-Fi, so Xcode reaches it directly. RoamRun stands aside, and takes over by itself when the device moves to another Wi-Fi. If the device goes from this Wi-Fi directly to cellular, the session ends. |
+| **On this Wi‑Fi** | Xcode reaches the device directly. Before leaving for cellular, use [Cellular handoff](docs/cellular-handoff.md) and wait for **Ready to switch**. RoamRun can also take over when the device joins another Wi-Fi. |
 
 ### 5. Run from Xcode
 
@@ -150,8 +158,8 @@ by step, and says how to fix what it finds. If that doesn't settle it, see
   does the device's own hotspot.
 - **To keep a running session on cellular**, turn on Open RoamRun › Settings › Network › Keep
   debugging on cellular. It is off by default, because every Run on cellular uses the device's
-  mobile data. It works only from **Ready for Xcode**: leaving **On this Wi‑Fi** straight onto cellular
-  ends the session.
+  mobile data. Start from **Ready for Xcode** on a different Wi-Fi or use
+  [Cellular handoff](docs/cellular-handoff.md) on the Mac's Wi-Fi.
 - **To drive the Mac from the device**, use an AI agent's remote feature, a terminal over SSH, or
   Screen Sharing. An agent's conversation goes through that service's servers, so check your
   company's policy on a work Mac.

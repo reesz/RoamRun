@@ -29,7 +29,7 @@ struct MenuBarView: View {
             .disabled(coordinator.runningProfiles.isEmpty && coordinator.externalBridges.isEmpty)
         }
         Divider()
-        Text("RoamRun \(Bundle.main.versionText)")
+        Text("RoamRun \(Bundle.main.versionText) · Handoff")
         if let newer = updates.available {
             Button {
                 NSWorkspace.shared.open(UpdateCheck.page(newer))
@@ -81,6 +81,12 @@ private struct BridgeMenuItem: View {
                 Text(
                     " \(coordinator.statusText(of: profile.id))\(coordinator.runElsewhere(profile.id).map { " (\($0))" } ?? "")"
                 )
+        }
+        if CellularHandoff.available(profile) {
+            HandoffMenuItem(handoff: coordinator.handoff, profile: profile) {
+                coordinator.selectedID = profile.id
+                AppDelegate.openMain?()
+            }
         }
         if viaCLI {
             Button("Stop Bridge") {

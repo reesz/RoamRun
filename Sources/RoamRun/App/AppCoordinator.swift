@@ -44,6 +44,7 @@ final class AppCoordinator: ObservableObject {
 
     let capture = BonjourCapture()
     let logStore = LogStore()
+    let handoff = CellularHandoff()
 
     private let store = ProfileStore()
     private var tailscaleClient = TailscaleClient()
@@ -417,6 +418,7 @@ final class AppCoordinator: ObservableObject {
 
     /// Stops a bridge run by `roamrun up` (its SIGTERM handler cleans up).
     func stopExternalBridge(_ id: UUID) {
+        handoff.stop(id)
         // An explicit stop: the app must not pick the device back up on its
         // next retry once the CLI lets go.
         wasActiveIDs.remove(id)
@@ -954,6 +956,7 @@ final class AppCoordinator: ObservableObject {
     }
 
     func stopBridge(_ profile: DeviceProfile) {
+        handoff.stop(profile.id)
         bridges[profile.id]?.stop()
         var ids = wasActiveIDs
         ids.remove(profile.id)
@@ -1671,6 +1674,7 @@ final class AppCoordinator: ObservableObject {
     }
 
     func shutdown() {
+        handoff.stop()
         capture.stop()
         stopOTA() // the serve entry would otherwise point at a dead port
         for bridge in bridges.values {

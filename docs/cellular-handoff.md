@@ -1,0 +1,46 @@
+# Cellular handoff on the same Wi-Fi
+
+This fork adds **Cellular handoff** to an iPhone's detail page in RoamRun. Open the device from the menu bar. This experiment handles one phone at a time. It does not change the router, publish builds or install apps on the phone.
+
+## Install this fork
+
+Use the `feature/cellular-handoff` branch on a local APFS volume. You need an Apple silicon Mac, full Xcode 26 or newer with device support, [rustup](https://rustup.rs/), and the [Tailscale app](https://tailscale.com/download) on both devices. The Makefile selects the pinned Rust toolchain. From the root of your checkout, run these steps for a fresh install.
+
+```sh
+(
+  set -eu
+  test "$(git branch --show-current)" = feature/cellular-handoff
+  app="$HOME/Applications/RoamRun Handoff.app"
+  test ! -e "$app" && test ! -L "$app" || exit 1
+  make app SIGN_ID=-
+  codesign --verify --deep --strict RoamRun.app
+  cmp Resources/deploy-ios-bridge RoamRun.app/Contents/Resources/deploy-ios-bridge
+  mkdir -p "$HOME/Applications" "$HOME/.local/bin"
+  ditto RoamRun.app "$app"
+  codesign --verify --deep --strict "$app"
+  ln -s "$app/Contents/MacOS/RoamRun" "$HOME/.local/bin/roamrun"
+  "$HOME/.local/bin/roamrun" version
+)
+```
+
+Put `$HOME/.local/bin` first on your PATH. Preserve an existing CLI link if it belongs to another installation. Quit any other running copy, then run `open "$HOME/Applications/RoamRun Handoff.app"`. This build uses local ad hoc signing. After updates, macOS may ask for permissions again. Rebuild from this branch to update. The helper is included in the app.
+
+## Before leaving Wi-Fi
+
+1. Pair the phone with Xcode, connect both devices to Tailscale, disconnect USB and keep the phone unlocked. Allow local network access in macOS if requested.
+2. In RoamRun, enable **Settings → Network → Keep debugging on cellular**. Start the bridge and wait for **On this Wi‑Fi**.
+3. Switch on **Cellular handoff** on the phone's detail page. Approve the macOS administrator prompt. Local pairing and Bonjour announcements from this phone are temporarily filtered on this Mac. Other local discovery features for the phone may be affected.
+4. Keep Wi-Fi on until the panel says **Ready to switch**. That requires an established data connection and a successful Xcode device query. Disable Wi-Fi on the phone. Leave cellular data and Tailscale on. Detection may take a minute.
+5. On **Cellular active**, the temporary filter has been removed. The helper checks Xcode about every seven seconds for up to an hour. This uses mobile data and battery. If the tunnel closes or the phone sleeps, rejoin Wi-Fi to establish a new session.
+
+Turn the same switch off to stop early, or use **Stop Handoff** in the menu bar. Rejoin Wi-Fi to resume local discovery. Stopping checks may cause an idle cellular session to close.
+
+The app checks the selected profile, the current Tailscale endpoint, the neighbor table and a live local pairing socket. When Tailscale keeps a public route after a handoff, the app may offer **Check recent route and retry**. Use that option only on the same trusted Wi-Fi. It also checks recent route records and rejects ambiguous matches.
+
+## Implementation and verification
+
+The bundled helper uses macOS system Python 3, Xcode, the Tailscale app and a temporary Packet Filter anchor. Only the scoped filter needs administrator approval. The filter has a ten-minute limit and an independent cleanup check. The app does not load a script from the user's shell path. The standalone command, if installed, is separate.
+
+Run `make test` and `/usr/bin/python3 -IB scripts/test-handoff.py`. The latter simulates filter operations in a temporary directory. Build from an APFS checkout with `make app`. If keeping the source on exFAT, copy it to a local build directory first. See [the build guide](install.md) for toolchain requirements.
+
+The custom build and upstream app share the same bundle identifier and profiles. Run one copy at a time. Keep the official app available for reverting. A developer build may need fresh macOS permissions. Upstream updates do not automatically include this feature.

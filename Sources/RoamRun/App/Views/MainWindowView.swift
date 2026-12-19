@@ -128,6 +128,11 @@ struct MainWindowView: View {
             if coordinator.selectedID == nil {
                 coordinator.selectedID = coordinator.profiles.first?.id
             }
+            #if SNAPSHOT
+                if let id = coordinator.selectedID {
+                    coordinator.handoff.preview(id)
+                }
+            #endif
             switch Snapshot.sheet {
             case "add": showAddDevice = true
             case "settings": showSettings = true

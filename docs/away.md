@@ -12,10 +12,10 @@ device's own hotspot, since the device is then not on a Wi-Fi itself.
 
 **To keep a session on cellular**, turn on Settings › Network › Keep debugging on cellular. It is
 off by default, because with it on every Run uses the device's mobile data. It applies only from
-Ready for Xcode, the bridged state. When the device shows "On this Wi‑Fi", Xcode reaches it over the local network, so leaving
-home straight onto cellular ends the session. To avoid that, keep the device on a Wi-Fi that
-another device makes even at home — a travel router, or a spare phone sharing its connection — so
-that RoamRun bridges it from the start.
+an active bridge. When the device shows "On this Wi‑Fi", Xcode reaches it over the local network.
+In this fork, use [Cellular handoff](cellular-handoff.md) and wait for **Ready to switch**
+before turning off Wi-Fi on the phone. You can also start on a separate Wi-Fi network
+and wait for **Ready for Xcode**.
 
 A new session needs Wi-Fi again, for example after the device restarts. With the setting off,
 RoamRun closes the session when the device leaves Wi-Fi and reconnects when it is back.

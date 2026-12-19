@@ -42,7 +42,7 @@ app: build
 		-output $(BUNDLE)/Contents/MacOS/$(APP_NAME) $(BINARY)
 	cp Info.plist $(BUNDLE)/Contents/Info.plist
 	mkdir -p $(BUNDLE)/Contents/Resources
-	cp Resources/AppIcon.icns $(BUNDLE)/Contents/Resources/
+	cp Resources/AppIcon.icns Resources/deploy-ios-bridge $(BUNDLE)/Contents/Resources/
 	cp skills/roamrun/SKILL.md $(BUNDLE)/Contents/Resources/roamrun-skill.md
 	cp THIRD-PARTY-LICENSES.txt $(BUNDLE)/Contents/Resources/
 	codesign -s "$(SIGN_ID)" $(SIGN_FLAGS) $(BUNDLE) $(if $(SIGN_FOUND),|| { echo "couldn't sign with $(SIGN_ID): signing ad hoc"; codesign -s - --force --options runtime $(BUNDLE); })

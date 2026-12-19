@@ -19,6 +19,9 @@ struct DeviceDetailView: View {
             VStack(alignment: .leading, spacing: 20) {
                 header
                 StatusCard(profile: profile, bridge: bridge, external: external)
+                if CellularHandoff.available(profile) {
+                    HandoffPanel(handoff: coordinator.handoff, profile: profile, status: status)
+                }
                 ConnectionPath(profile: profile, status: status)
                 DeviceControlRow(profile: profile)
 
